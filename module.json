@@ -1,0 +1,47 @@
+{
+  "id": "gm-hub",
+  "title": "GM Hub (ядро + подмодули) (v14)",
+  "description": "Единый модуль-хаб для макросов: ядро с роутингом через socketlib, общее окно настроек и автономные подмодули (свет, звук, акторы, картинки, токены, призыв, дикая форма, боевые стили, эффекты цели, области, телепорт, общие функции макросов kit, сроки эффектов durations, Шокирующий удар stunning, персональная невидимость hiddenFrom, полёт токена flight, карточки «ГМ применяет кнопкой» cards).",
+  "version": "2.4.0",
+  "authors": [
+    {
+      "name": "Егор + Claude"
+    }
+  ],
+  "compatibility": {
+    "minimum": "14.371",
+    "maximum": "14"
+  },
+  "relationships": {
+    "requires": [
+      {
+        "id": "socketlib",
+        "type": "module",
+        "compatibility": {}
+      }
+    ]
+  },
+  "esmodules": [
+    "scripts/core.js",
+    "scripts/submodules/kit.js",
+    "scripts/submodules/durations.js",
+    "scripts/submodules/cards.js",
+    "scripts/submodules/stunning.js",
+    "scripts/submodules/lights.js",
+    "scripts/submodules/sound.js",
+    "scripts/submodules/actors.js",
+    "scripts/submodules/images.js",
+    "scripts/submodules/tokens.js",
+    "scripts/submodules/summon.js",
+    "scripts/submodules/fighting-styles.js",
+    "scripts/submodules/effects.js",
+    "scripts/submodules/areas.js",
+    "scripts/submodules/teleport.js",
+    "scripts/submodules/wildshape.js",
+    "scripts/submodules/hidden-from.js",
+    "scripts/submodules/flight.js",
+    "scripts/submodules/dancing-sword.js"
+  ],
+  "socket": true,
+  "styles": []
+}
