@@ -43,5 +43,8 @@
     "scripts/submodules/dancing-sword.js"
   ],
   "socket": true,
-  "styles": []
+  "styles": [],
+  "url": "https://github.com/Egorsly/foundry-gm-hub",
+  "manifest": "https://github.com/Egorsly/foundry-gm-hub/releases/latest/download/module.json",
+  "download": "https://github.com/Egorsly/foundry-gm-hub/releases/download/v2.4.0/gm-hub.zip"
 }
