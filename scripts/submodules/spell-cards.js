@@ -1,0 +1,553 @@
+// GM Hub 2.5.0 · PHB 2014 · запрос игрока → расчёт ГМа → отдельное подтверждение.
+import GMHub from "../core.js";
+
+const scope = "gm-hub", key = "spellCard";
+const kit = () => GMHub.lib("kit"), durations = () => GMHub.lib("durations");
+const esc = v => foundry.utils.escapeHTML(String(v ?? ""));
+const resolve = uuid => foundry.utils.fromUuid(uuid);
+const gm = () => game.user.isGM && game.users.activeGM?.id === game.user.id;
+const meta = e => e?.flags?.[scope]?.spell;
+const busy = new Set();
+const abilities = {str:"Сила", dex:"Ловкость", con:"Телосложение", int:"Интеллект", wis:"Мудрость", cha:"Харизма"};
+const specs = {
+  word: ["Исцеляющее слово",1,60,null,0,"Лечение · видимая цель, кроме нежити и конструктов"],
+  whisper: ["Диссонирующий шёпот",1,60,"wis",0,"Психический урон · провал и доступная реакция — бегство по безопасному пути, возможны провоцированные атаки"],
+  hands: ["Пылающие руки",1,15,"dex",0,"Огонь · проверьте конус 15 фт и горючие предметы"],
+  protect: ["Защита от зла и от добра",1,5,null,600,"Согласная цель · помеха атакам шести типов, защита от испуга, очарования и одержимости"],
+  hex: ["Сглаз",1,90,null,3600,"Помеха проверкам характеристики · некротический урон за каждое попадание"],
+  transfer: ["Сглаз · перенос",1,90,null,0,"Бонусное действие без ячейки в последующий свой ход"],
+  bonus: ["Сглаз · другое попадание",1,Infinity,null,0,"Отдельный бонус MIDI · для Разряда встроен"],
+  fire: ["Фейское сияние",1,80,"dex",60,"Проверьте куб 20 фт в пределах 60 фт · преимущество только если цель видна, невидимость не помогает"],
+  aura: ["Аура жизненной силы",3,0,null,60,"Радиус 30 фт · повторите макрос для лечения бонусным действием"],
+  pulse: ["Аура жизненной силы · лечение",3,30,null,0,"Бонусное действие · 2к6 без новой ячейки"],
+  slow: ["Замедление",3,160,"wis",60,"До 6 целей в кубе 40 фт в пределах 120 фт · скорость ×½, КД и спас Ловкости −2, ограничения действий"],
+  invisible: ["Высшая невидимость",4,5,null,60,"Сохраняется после атаки и заклинания"],
+  poly: ["Полиморф",4,60,"wis",3600,"Проверьте согласие, иммунитет перевёртыша и форму зверя"],
+  hold: ["Паралич чудовища",5,90,"wis",60,"Паралич · кроме нежити · повторный спас в конце хода"]
+};
+const typeOf = a => a.system.details?.type?.value ?? a.system.details?.type;
+const active = (a,id) => a.effects.find(e => !e.disabled && meta(e)?.anchor === id);
+const turn = () => game.combat?.started ? [game.combat.id,game.combat.round,game.combat.combatant?.id].join("/") : "";
+const fail = text => { throw new Error(text); };
+const warn = e => { console.warn("gm-hub/spellCards |",e); ui.notifications.warn(e.message); };
+const single = async (id,fn) => {
+  if (busy.has(id)) return;
+  busy.add(id);
+  try { return await fn(); } catch(e) { warn(e); } finally { busy.delete(id); }
+};
+function choose(title,options) {
+  if (!options.length) fail("Нет подходящих вариантов.");
+  return foundry.applications.api.DialogV2.wait({
+    window:{title}, rejectClose:false,
+    content:'<select name="pick">'+options.map(([k,v])=>'<option value="'+esc(k)+'">'+esc(v)+'</option>').join("")+'</select>',
+    buttons:[{action:"ok",label:"Выбрать",callback:(_e,_b,d)=>d.element.querySelector("select").value},
+      {action:"cancel",label:"Отмена",callback:()=>null}]
+  });
+}
+function validate(id,src,targets,level) {
+  const [,base,range] = specs[id];
+  if (!Number.isInteger(level) || level<base || level>9) fail("Проверьте круг ячейки.");
+  const max = ({hands:Infinity,fire:Infinity,slow:6,hold:level-4})[id] ?? 1;
+  if (!targets.length || targets.length>max || new Set(targets.map(t=>t.uuid)).size!==targets.length)
+    fail("Выберите допустимые цели"+(Number.isFinite(max)?" (до "+max+")":"")+".");
+  for (const t of targets) {
+    if (!src.actor || !t.actor || t.parent!==src.parent || src.parent!==canvas.scene)
+      fail("Откройте сцену заклинателя и проверьте цели.");
+    if (Math.max(kit().reachFt(src,t),Math.abs((src.elevation??0)-(t.elevation??0)))>range)
+      fail(t.name+" вне дистанции.");
+    if (id==="aura" && t.uuid!==src.uuid || id==="hands" && t.uuid===src.uuid) fail("Недопустимая цель.");
+    const type = typeOf(t.actor);
+    if (id==="word" && ["undead","construct"].includes(type)) fail("Исцеляющее слово не действует на эту цель.");
+    if (id==="poly" && (t.actor.isPolymorphed || t.actor.system.attributes.hp.value<=0)) fail("Проверьте форму и ОЗ цели.");
+  }
+}
+function hexOn(src,t) {
+  const e=active(src.actor,"hex");
+  return e && meta(e).target===t.uuid && t.actor.effects.some(x=>!x.disabled && meta(x)?.link===e.uuid) ? e : null;
+}
+async function request(id,ctx) {
+  const src=kit().resolveCaster(ctx)?.document;
+  if (!src?.actor?.isOwner) return ui.notifications.warn("Выберите своего заклинателя.");
+  return single(src.uuid,async()=>{
+    let anchor, ability, crit=false;
+    if (id==="aura" && (anchor=active(src.actor,"aura"))) id="pulse";
+    if (id==="hex" && (anchor=active(src.actor,"hex"))) {
+      id=await choose("Сглаз",[["transfer","Перенос"],["bonus","Попадание другой атакой"],["hex","Новый каст"]]);
+      if (!id) return;
+      if (id==="hex") anchor=null;
+    }
+    const targets=id==="aura"?[src]:kit().resolveTargets(ctx).map(t=>t.document);
+    const [label,base]=specs[id];
+    let level=anchor?meta(anchor).level:base;
+    if (["word","hands","whisper","hex","hold"].includes(id)) {
+      const pick=await choose(label+" · круг ячейки",Array.from({length:10-base},(_,i)=>[i+base,i+base]));
+      if (!pick) return;
+      level=Number(pick);
+    }
+    validate(id,src,targets,level);
+    if (id==="hex") {
+      ability=await choose("Помеха проверкам",Object.entries(abilities));
+      if (!ability) return;
+    }
+    if (id==="bonus") {
+      const hit=await choose(label,[["hit","Попадание"],["crit","Крит"]]);
+      if (!hit) return;
+      crit=hit==="crit";
+    }
+    await send({id,level,ability:ability??meta(anchor)?.ability??null,crit,anchor:anchor?.uuid??null,
+      src:src.uuid,actor:src.actor.uuid,source:src.name,turn:turn(),
+      targets:targets.map(t=>({uuid:t.uuid,actor:t.actor.uuid,name:t.name}))});
+  });
+}
+function summary(p) {
+  const [name,,,save,seconds,hint]=specs[p.id];
+  const title=p.repeat?"Повторный спас · ":p.revert?"Возврат облика · ":"";
+  const label=p.repeat||p.revert?"":p.anchor?" · без ячейки":" · круг "+p.level;
+  return "<b>"+title+name+esc(label)+"</b><br>"+esc(p.source)+" → "+p.targets.map(t=>esc(t.name)).join(", ")+
+    (p.ability?" · "+esc(abilities[p.ability]):"")+(p.crit?" · крит":"")+
+    (p.formName?" · "+esc(p.formName):"")+
+    (p.dc?" · "+abilities[save]+" СЛ "+esc(p.dc):"")+
+    (p.revert?"<br>Остаток урона "+p.overflow:p.repeat?"<br>Успех снимает состояние.":"<br>"+hint+
+    (seconds?" · концентрация "+duration(p)/60+" мин · заменит прежнюю концентрацию":""));
+}
+async function send(p) {
+  const users=game.users.filter(u=>u.isGM).map(u=>u.id);
+  if (!users.length) fail("Нет получателя ГМ.");
+  return ChatMessage.create({whisper:users,content:summary(p),flags:{[scope]:{[key]:p}}});
+}
+function duration(p) {
+  return p.id==="hex" ? (p.level>=5?24:p.level>=3?8:1)*3600 : specs[p.id][4];
+}
+async function context(p) {
+  const src=await resolve(p.src), targets=await Promise.all(p.targets.map(t=>resolve(t.uuid)));
+  if (!src?.actor || src.actor.uuid!==p.actor || targets.some((t,i)=>!t?.actor || t.actor.uuid!==p.targets[i].actor))
+    fail("Участник изменился или исчез. Создайте новый запрос.");
+  if (p.repeat) {
+    if (!["slow","hold"].includes(p.id) || targets.length!==1) fail("Некорректный повтор.");
+    const effect=targets[0].actor.effects.get(p.repeat);
+    if (effect?.disabled || meta(effect)?.id!==p.id || meta(effect)?.src!==p.src) fail("Состояние уже снято.");
+    return {src,targets,effect};
+  }
+  validate(p.id,src,targets,p.level);
+  const anchor=p.anchor && await resolve(p.anchor);
+  if (["pulse","transfer","bonus"].includes(p.id)) {
+    if (!anchor || anchor.disabled || anchor.parent.uuid!==src.actor.uuid ||
+        meta(anchor)?.anchor!==(p.id==="pulse"?"aura":"hex")) fail("Концентрация закончилась.");
+    if (p.turn!==turn()) fail("Ход изменился. Повторите запрос.");
+    if (p.id==="pulse" && p.turn && (meta(anchor).pulse===p.turn || game.combat.combatant.tokenId!==src.id))
+      fail("Лечение доступно один раз в свой ход.");
+    if (p.id==="bonus" && !hexOn(src,targets[0])) fail("На цели нет этого Сглаза.");
+    if (p.id==="transfer") {
+      p.ability=meta(anchor).ability;
+      const old=await resolve(meta(anchor).target);
+      if (old?.actor?.system.attributes.hp.value!==0 && !meta(anchor).down) fail("Старая цель не падала до 0 ОЗ.");
+      if (p.turn && (!meta(anchor).down || p.turn===meta(anchor).down || game.combat.combatant.tokenId!==src.id)) fail("Перенос возможен в последующий свой ход.");
+    }
+  }
+  if (["hex","transfer"].includes(p.id) && !Object.hasOwn(abilities,p.ability)) fail("Не выбрана характеристика.");
+  return {src,targets,anchor};
+}
+function formula(p,a) {
+  switch(p.id) {
+    case "word": return p.level+"d4 + ("+a.system.abilities.cha.mod+")";
+    case "pulse": return "2d6";
+    case "hands": case "whisper": return (p.level+2)+"d6";
+    case "bonus": return p.crit?"2d6":"1d6";
+  }
+}
+function immune(id,a) {
+  return id==="hold" && (typeOf(a)==="undead" || a.system.traits?.ci?.value?.has?.("paralyzed"));
+}
+function concentrationIds(a) {
+  return a.effects.filter(e=>e.statuses.has("concentrating") || meta(e)?.anchor).map(e=>e.id).sort().join("/");
+}
+async function calculate(p) {
+  const {src,targets,effect}=await context(p);
+  const save=specs[p.id][3];
+  if (!p.repeat && duration(p)) p.previous=concentrationIds(src.actor);
+  if (save) {
+    p.dc=effect?meta(effect).dc:kit().spellDC(src.actor);
+    if (!p.dc) fail("Не удалось определить СЛ заклинаний.");
+  }
+  if (p.id==="poly") {
+    const a=targets[0].actor, limit=a.system.details.cr ?? a.system.details.level;
+    const forms=game.actors.filter(f=>f.type==="npc" && typeOf(f)==="beast" && f.system.details.cr<=limit);
+    const form=await choose("Полиморф · зверь до ПО "+limit, forms.map(f=>[f.id,f.name+" · "+f.system.details.cr]));
+    if (!form) return false;
+    p.form=form; p.formName=game.actors.get(form).name;
+    const mode=await choose("Полиморф",[["save","Спасбросок"],["willing","Согласна"]]);
+    if (!mode) return false;
+    p.willing=mode==="willing";
+  }
+  const dice=formula(p,src.actor);
+  const roll=dice?await new Roll(dice).evaluate():null;
+  p.roll=roll?.total??null;
+  p.results=[];
+  for (const t of targets) {
+    const a=t.actor, skip=!p.repeat && immune(p.id,a);
+    const autoFail=save==="dex" && ["paralyzed","stunned","unconscious","petrified"].some(s=>a.statuses.has(s));
+    let total=null;
+    const deaf=p.id==="whisper" && a.statuses.has("deafened");
+    if (save && !skip && !autoFail && !deaf && !(p.id==="poly" && p.willing)) {
+      const r=await a.rollSavingThrow({ability:save,target:p.dc},{configure:true},{create:false});
+      total=(Array.isArray(r)?r[0]:r)?.total;
+      if (!Number.isFinite(total)) return false;
+    }
+    const pass=deaf || (total!==null && total>=p.dc);
+    const value=roll?Math.max(0,Math.floor(roll.total/(pass?2:1))):null;
+    const apply=p.repeat?pass:!skip && (!pass || !!roll);
+    const outcome=autoFail?"автопровал":skip?"иммунитет":deaf?"глухота · успех":total===null?"":total+(pass?" · успех":" · провал");
+    const result=p.repeat?(pass?"снять":"оставить"):roll?dice+" = "+roll.total+" → "+value:
+      apply?"наложить":"без эффекта";
+    p.results.push({apply,value,pass,text:[outcome,result].filter(Boolean).join(" · ")});
+  }
+  return true;
+}
+
+// Только результаты, созданные самим ГМом. Действия восстанавливаются при F5.
+function status(msg) { return msg.getFlag(scope,"spellState"); }
+Hooks.on("renderChatMessageHTML",(msg,html)=>{
+  const p=msg.getFlag(scope,key);
+  if (!p || !Object.hasOwn(specs,p.id) || !gm()) return;
+  const root=html[0]??html, box=root.querySelector(".message-content")??root;
+  const ready=!!p.results && msg.author?.isGM;
+  const panel=document.createElement("div");
+  box.append(panel);
+  const checks=[];
+  if (ready) for (const [i,r] of p.results.entries()) {
+    const row=document.createElement("label");
+    const cb=document.createElement("input");
+    cb.type="checkbox"; cb.checked=r.apply; cb.disabled=!r.apply || !!status(msg);
+    checks.push(cb);
+    row.append(cb,p.targets[i].name+" · "+r.text);
+    panel.append(row,document.createElement("br"));
+  }
+  if (status(msg)) {
+    panel.append(String(status(msg)));
+    if (p.id==="slow" && !p.repeat && ready && String(status(msg)).startsWith("Подтверждено")) delayButton(panel,p);
+    return;
+  }
+  function button(label,fn) {
+    const b=document.createElement("button");
+    b.type="button"; b.textContent=label;
+    b.onclick=ev=>{
+      ev.preventDefault(); ev.stopPropagation();
+      single("chat/"+msg.id,async()=>{
+        if (!gm() || status(msg)) return;
+        await fn();
+      });
+    };
+    panel.append(b);
+  }
+  button(ready?"Подтвердить применение":specs[p.id][3]||formulaPreview(p)?"Бросить":"Проверить цели",async()=>{
+    if (!ready) {
+      if (p.revert || p.results) fail("Недопустимый запрос.");
+      const copy=foundry.utils.deepClone(p);
+      if (!msg.author?.isGM && copy.repeat) fail("Запрос повторного спасброска создаёт ГМ.");
+      const source=await resolve(copy.src);
+      if (!msg.author || !source?.actor?.testUserPermission(msg.author,"OWNER")) fail("Нет прав на заклинателя.");
+      copy.source=source.name;
+      for (const t of copy.targets) t.name=(await resolve(t.uuid))?.name;
+      if (!["pulse","bonus","transfer"].includes(copy.id)) copy.anchor=null;
+      if (!await calculate(copy) || !gm() || status(msg)) return;
+      await msg.setFlag(scope,"spellState","Результаты в отдельной карточке");
+      await send(copy);
+      return;
+    }
+    const selected=checks.map((c,i)=>c.checked && p.results[i].apply);
+    if (!selected.some(Boolean) && p.results.some(r=>r.apply)) fail("Отметьте цели или отмените запрос.");
+    await single("cast/"+p.actor,()=>confirmSpell(msg,p,selected));
+  });
+  button("Отклонить",()=>msg.setFlag(scope,"spellState","Отклонено"));
+});
+function formulaPreview(p) { return ["word","pulse","bonus"].includes(p.id); }
+async function confirmSpell(msg,p,selected) {
+  if (!gm() || !msg.author?.isGM || status(msg)) return;
+  if (["bonus"].includes(p.id) && !globalThis.MidiQOL?.DamageOnlyWorkflow) fail("Включите MIDI для Сглаза.");
+  const ctx=p.revert?null:await context(p);
+  if (ctx && !p.repeat && duration(p) && p.previous!==concentrationIds(ctx.src.actor))
+    fail("Концентрация изменилась после броска. Отклоните старую карточку.");
+  if (p.revert && (await resolve(p.targets[0].uuid))?.parent!==canvas.scene) fail("Откройте сцену формы.");
+  if (!gm() || status(msg)) return;
+  await msg.setFlag(scope,"spellState","Начато · при сбое сверить вручную, повтор заблокирован");
+  if (!gm()) fail("Активный ГМ сменился.");
+  if (p.revert) await restore(p);
+  else if (p.repeat) {
+    if (selected[0]) await ctx.effect.delete();
+  } else {
+    const {src,targets}=ctx;
+    let anchor=ctx.anchor;
+    if (duration(p)) {
+      if (selected.some(Boolean)) anchor=await concentrate(p,src,targets);
+      else for (const e of src.actor.effects.filter(e=>e.statuses.has("concentrating") || meta(e)?.anchor)) await e.delete();
+    }
+    for (const [i,t] of targets.entries()) {
+      if (!selected[i]) continue;
+      if (!gm()) fail("Активный ГМ сменился.");
+      await applyOne(p,src,t,p.results[i],anchor);
+      animate(p.id,t);
+    }
+
+  }
+  await msg.setFlag(scope,"spellState",selected.some(Boolean)?"Подтверждено · "+p.targets.filter((_,i)=>selected[i]).map(t=>t.name).join(", "):"Без эффекта");
+}
+async function concentrate(p,src,targets) {
+  const a=src.actor;
+  for (const e of a.effects.filter(e=>e.statuses.has("concentrating") || meta(e)?.anchor)) await e.delete();
+  const spell={started:game.time.worldTime,seconds:duration(p),anchor:p.id,src:p.src,level:p.level,ability:p.ability,target:targets[0].uuid};
+  const [e]=await a.createEmbeddedDocuments("ActiveEffect",[{
+    name:"Концентрация · "+specs[p.id][0],statuses:["concentrating"],
+    img:"icons/svg/aura.svg",duration:{seconds:duration(p),startTime:game.time.worldTime},
+    flags:{[scope]:{spell}}
+  }]);
+  if (!e) fail("Концентрация не создана.");
+  return e;
+}
+const add=(key,value,type="add")=>({key,value:String(value),type,priority:20});
+function changes(id,p) {
+  switch(id) {
+    case "slow": return [
+      ...["walk","fly","swim","climb","burrow"].map(k=>add("system.attributes.movement."+k,0.5,"multiply")),
+      add("system.attributes.ac.bonus",-2),
+      add("flags.bg3-hud.bonus.reaction",-99),add("flags.bg3-hud.cap.attack",1,"override"),
+      add("flags.bg3-hud.cap.actionOrBonus",1,"override")];
+    case "protect": return [add("flags.midi-qol.grants.disadvantage.attack.all",
+      '["aberration","celestial","elemental","fey","fiend","undead"].includes(raceOrType)',"custom")];
+    case "hex": return [add("flags.midi-qol.disadvantage.ability.check."+p.ability,1,"override")];
+    case "fire": return [add("flags.midi-qol.grants.advantage.attack.all",1,"override")];
+    default:return [];
+  }
+}
+async function applyOne(p,src,t,r,anchor) {
+  let id=p.id;
+  const a=t.actor;
+  if (id==="pulse" && p.turn) await anchor.update({"flags.gm-hub.spell.pulse":p.turn});
+  if (id==="word" || id==="pulse") return a.applyDamage([{type:"healing",value:r.value}]);
+  if (id==="hands" || id==="whisper") {
+    await a.applyDamage([{type:id==="hands"?"fire":"psychic",value:r.value,properties:new Set(["mgc"])}]);
+    if (id==="whisper" && !r.pass) ui.notifications.info(t.name+" · если есть реакция, потратьте её на бегство.");
+    return;
+  }
+  if (id==="bonus") return bonus(src,t,p.roll);
+  if (id==="aura") return;
+  if (id==="poly") return transform(p,src,t,anchor);
+  if (id==="transfer") {
+    const old=await resolve(meta(anchor).target);
+    for (const e of old?.actor?.effects??[]) if (meta(e)?.link===anchor.uuid) await e.delete();
+    await anchor.update({"flags.gm-hub.spell.target":t.uuid,"flags.gm-hub.spell.down":null});
+    id="hex";
+  }
+  const opts={concentration:src.actor,concentrationEffectId:anchor.id};
+  const lit=a.effects.some(e=>meta(e)?.id==="fire" && !e.disabled);
+  if (id==="invisible") opts.restore=[{uuid:t.uuid,changes:{alpha:t.alpha}}];
+  if (id==="fire") opts.restore=[{uuid:t.uuid,changes:{"light.dim":t.light.dim,"light.color":t.light.color}}];
+  const spell={id,alpha:t.alpha,ability:p.ability??null,src:p.src,link:anchor.uuid,dc:p.dc??null,target:t.uuid,level:p.level};
+  const data=durations().link({
+    name:specs[id][0]+(id==="hex"?" · "+abilities[p.ability]:""),origin:anchor.uuid,
+    img:({hold:"icons/svg/paralysis.svg",invisible:"icons/svg/invisible.svg",slow:"icons/svg/clockwork.svg"})[id]??"icons/svg/aura.svg",
+    statuses:id==="hold"?["paralyzed"]:id==="invisible" && !lit?["invisible"]:[],
+    system:{changes:changes(id,p)},flags:{[scope]:{spell}}
+  },opts);
+  const [e]=await a.createEmbeddedDocuments("ActiveEffect",[data]);
+  if (!e) fail("Не удалось создать эффект.");
+  if (id==="invisible" && !lit) await t.update({alpha:0.25});
+  if (id==="fire") {
+    await t.update({"light.dim":Math.max(10,t.light.dim),"light.color":"#aa66ff"});
+    await syncVisibility(a,true);
+  }
+}
+async function bonus(src,t,total) {
+  if (!globalThis.MidiQOL?.DamageOnlyWorkflow || !t.object) fail("Сглаз требует MIDI и открытую сцену цели.");
+  if (!Number.isInteger(total) || total<1 || total>12) fail("Некорректный урон Сглаза.");
+  const RollClass=CONFIG.Dice?.DamageRoll??Roll;
+  const roll=await new RollClass(String(total)).evaluate();
+  new MidiQOL.DamageOnlyWorkflow(src.actor,src,roll.total,"necrotic",[t.object],roll,
+    {flavor:"Сглаз · некротический урон",itemCardId:"new"});
+}
+function animate(id,t) {
+  try {
+    if (!t.object || !globalThis.Sequence) return;
+    const files={
+      word:["jb2a.healing_generic.200px.green","jb2a.particles.outward.orange.02.04"],
+      whisper:["eskie-free.symbol.evil_face.01.purple","eskie-free.symbol.evil_face.01.blue"],
+      invisible:["jb2a.misty_step.01.purple"],protect:["jb2a.impact_themed.heart.pink"],
+      hands:["jb2a.particles.outward.orange.02.04"]
+    };
+    const f=kit().pickFile(files[id==="pulse"?"word":id]??["jb2a.particles.swirl.purple.01.01","jb2a.impact.010.purple"]);
+    if (f) new Sequence().effect().file(f).atLocation(t.object).scaleToObject(1.6).duration(1800).fadeOut(400).play()
+      .catch(warn);
+  } catch(e) { console.warn("gm-hub/spellCards | анимация",e); }
+}
+
+// Превращение dnd5e 6.1.2. Храним связь на токене, который остаётся при замене актора.
+async function transform(p,src,t,anchor) {
+  const beast=game.actors.get(p.form);
+  const a=t.actor;
+  if (typeOf(beast)!=="beast" || beast.system.details.cr>(a.system.details.cr??a.system.details.level))
+    fail("Недопустимый ПО зверя.");
+  const Settings=globalThis.dnd5e?.dataModels?.settings?.TransformationSetting ??
+    (await import("/systems/dnd5e/module/data/settings/transformation-setting.mjs")).default;
+  const settings=new Settings({preset:"polymorph",keep:[],merge:[],transformTokens:true});
+  await a.transformInto(beast,settings,{renderSheet:false});
+  const current=await resolve(t.uuid);
+  if (!current.actor.isPolymorphed) fail("Система не подтвердила превращение.");
+  if (src.uuid===t.uuid) {
+    // При смене актора проверки концентрации выполняет новая форма.
+    const copy=active(current.actor,"poly");
+    if (copy) anchor=copy;
+    else {
+      const [created]=await current.actor.createEmbeddedDocuments("ActiveEffect",[anchor.toObject()]);
+      anchor=created;
+    }
+  }
+  await current.setFlag(scope,"poly",{link:anchor.uuid,original:p.actor,src:p.src,source:p.source,
+    target:current.uuid,actor:current.actor.uuid,overflow:0,cast:foundry.utils.randomID()});
+}
+async function restore(p) {
+  const t=await resolve(p.targets[0].uuid), f=t?.getFlag(scope,"poly");
+  if (!f || f.cast!==p.cast || !t.actor.isPolymorphed || t.parent!==canvas.scene)
+    fail("Откройте сцену и проверьте форму.");
+  await t.actor.revertOriginalForm({renderSheet:false});
+  const original=await resolve(t.uuid);
+  if (!original.actor || original.actor.isPolymorphed) fail("Возврат не подтверждён.");
+  await original.unsetFlag(scope,"poly");
+  if (p.overflow>0) await original.actor.applyDamage(p.overflow);
+  const e=await resolve(f.link);
+  if (meta(e)?.anchor==="poly") await e.delete();
+  if (f.src===t.uuid) {
+    const old=active(original.actor,"poly");
+    if (old) await old.delete();
+  }
+}
+async function checkForm(t,amount=0) {
+  const f=t?.getFlag(scope,"poly");
+  if (!gm() || !f || !t.actor?.isPolymorphed) return;
+  await single("poly/"+f.cast,async()=>{
+    if (f.message && game.messages.has(f.message)) return;
+    if (t.actor.system.attributes.hp.value>0 && await resolve(f.link)) return;
+    const msg=await send({id:"poly",src:f.src,actor:f.actor,source:f.source,level:4,revert:true,
+      cast:f.cast,overflow:amount,targets:[{uuid:t.uuid,name:t.name}],results:[{text:"Вернуть исходную форму",apply:true}]});
+    await t.setFlag(scope,"poly.message",msg.id);
+  });
+}
+const excess=new WeakMap();
+Hooks.on("dnd5e.preApplyDamage",(actor,amount,updates,options)=>{
+  if (!options) return;
+  const hp=actor.system.attributes.hp;
+  excess.set(options,Math.max(0,amount-hp.value-(hp.temp??0)));
+});
+Hooks.on("dnd5e.applyDamage",(actor,amount,options)=>{
+  const t=actor.token??actor.getActiveTokens()?.find(x=>x.document.getFlag(scope,"poly"))?.document;
+  if (t?.getFlag(scope,"poly")) checkForm(t,excess.get(options)??0).catch(warn);
+});
+Hooks.on("updateActor",(actor,change)=>{
+  if (!gm() || actor.system.attributes?.hp?.value!==0 || !change.system?.attributes?.hp) return;
+  for (const e of actor.effects) if (meta(e)?.id==="hex") {
+    resolve(meta(e).link).then(x=>x?.update({"flags.gm-hub.spell.down":turn()||"outside"})).catch(warn);
+  }
+});
+function* actors() {
+  yield* game.actors;
+  for (const scene of game.scenes) for (const t of scene.tokens) if (!t.actorLink && t.actor) yield t.actor;
+}
+async function sweep() {
+  if (!gm()) return;
+  for (const a of actors()) for (const e of a.effects) {
+    if (!meta(e)?.anchor) continue;
+    if (game.time.worldTime-meta(e).started>=meta(e).seconds) await e.delete();
+  }
+  for (const scene of game.scenes) for (const t of scene.tokens)
+    if (t.getFlag(scope,"poly")) await checkForm(t);
+}
+const turns=new Map();
+function remember(c) { turns.set(c.id,{key:c.round+"/"+c.turn,id:c.combatant?.id}); }
+Hooks.on("updateCombat",(c,changes)=>{
+  if (!c.started || !("turn" in changes || "round" in changes)) return;
+  const last=turns.get(c.id);
+  remember(c);
+  if (!gm() || last?.key===turns.get(c.id).key) return;
+  const t=c.combatants.get(last?.id??c.previous?.combatantId)?.token;
+  for (const e of t?.actor?.effects??[]) {
+    const m=meta(e);
+    if (!["slow","hold"].includes(m?.id) || e.disabled || m.target!==t.uuid) continue;
+    resolve(m.src).then(src=>src?.actor && send({id:m.id,level:m.level,repeat:e.id,src:m.src,
+      source:src.name,actor:src.actor.uuid,targets:[{uuid:t.uuid,name:t.name}]})).catch(warn);
+  }
+});
+Hooks.on("deleteCombat",c=>turns.delete(c.id));
+Hooks.on("updateWorldTime",()=>single("sweep",sweep));
+GMHub.register({
+  name:"spellCards",local:{request,hexOn,bonus},
+  onReady:()=>{
+    for (const c of game.combats) remember(c);
+    if (game.user.isGM) {
+      single("sweep",sweep);
+      setInterval(()=>single("sweep",sweep),15000);
+    }
+  }
+});
+
+// Дополнительный к20 для произнесения за действие. ГМ решает, когда завершить каст.
+function delayButton(panel,p) {
+  const b=document.createElement("button");
+  b.textContent="Замедление · проверить заклинание за действие";
+  b.type="button";
+  b.onclick=()=>single("delay/"+p.src,async()=>{
+    if (!gm()) return;
+    const tokens=await Promise.all(p.targets.map(t=>resolve(t.uuid)));
+    const affected=tokens.filter(t=>t?.actor?.effects.some(e=>!e.disabled && meta(e)?.id==="slow" && meta(e).src===p.src));
+    const who=await choose("Кто произносит заклинание?",affected.map(t=>[t.uuid,t.name]));
+    if (!who) return;
+    const t=affected.find(t=>t.uuid===who);
+    const roll=await new Roll("1d20").evaluate();
+    await ChatMessage.create({whisper:game.users.filter(u=>u.isGM).map(u=>u.id),rolls:[roll],
+      content:"<b>Замедление · "+esc(t.name)+" · "+roll.total+"</b><br>"+(roll.total>=11?
+        "Отложите подтверждение до следующего хода. Нужно снова потратить действие, иначе заклинание пропадает.":
+        "Можно подтвердить заклинание сейчас.")});
+  });
+  panel.append(b);
+}
+function protectedFrom(a,origin) {
+  if (!origin || !a?.effects?.some(e=>!e.disabled && meta(e)?.id==="protect")) return false;
+  const doc=foundry.utils.fromUuidSync(origin);
+  const source=doc?.actor??doc?.item?.actor??(doc?.documentName==="Actor"?doc:null);
+  return !!source && ["aberration","celestial","elemental","fey","fiend","undead"].includes(typeOf(source));
+}
+Hooks.on("preCreateActiveEffect",e=>{
+  if (!["charmed","frightened","possessed"].some(s=>e.statuses?.has(s))) return;
+  if (!protectedFrom(e.parent,e.origin)) return;
+  ui.notifications.info("Защита от зла и от добра · состояние заблокировано.");
+  return false;
+});
+
+Hooks.on("dnd5e.preRollSavingThrow",config=>{
+  const actor=config.subject;
+  if (config.ability==="dex" && actor?.effects?.some(e=>!e.disabled && meta(e)?.id==="slow"))
+    config.rolls?.[0]?.parts?.push("-2");
+  const origin=config.activity?.item?.uuid??config.item?.uuid;
+  if (!origin || !protectedFrom(actor,origin)) return;
+  if (actor.effects.some(e=>!e.disabled && e.origin===origin &&
+      ["charmed","frightened","possessed"].some(s=>e.statuses?.has(s)))) {
+    for (const roll of config.rolls??[]) (roll.options??={}).advantage=true;
+  }
+});
+for (const hook of ["dnd5e.preRollAbilityCheck","dnd5e.preRollSkill"]) Hooks.on(hook,config=>{
+  const a=config.subject;
+  const ability=config.ability??a?.system?.skills?.[config.skill]?.ability;
+  if (ability && a?.effects?.some(e=>!e.disabled && meta(e)?.id==="hex" && meta(e)?.ability===ability))
+    for (const roll of config.rolls??[]) (roll.options??={}).disadvantage=true;
+});
+
+async function syncVisibility(a,lit) {
+  for (const e of a.effects) {
+    if (meta(e)?.id!=="invisible" || e.disabled) continue;
+    const token=await resolve(meta(e).target);
+    await e.update({statuses:lit?[]:["invisible"]});
+    if (token) await token.update({alpha:lit?meta(e).alpha:0.25});
+  }
+}
+Hooks.on("deleteActiveEffect",e=>{
+  if (!gm() || meta(e)?.id!=="fire") return;
+  if (!e.parent.effects.some(x=>x.id!==e.id && !x.disabled && meta(x)?.id==="fire"))
+    syncVisibility(e.parent,false).catch(warn);
+});

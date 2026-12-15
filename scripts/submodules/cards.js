@@ -1,5 +1,5 @@
 // ══════════════════════════════════════════════════════════
-//  GM Hub — подмодуль "cards"  v1.2.0
+//  GM Hub — подмодуль "cards"  v1.3.0
 //
 //  Карточка в чате «бросок уже сделан — ГМ применяет кнопкой».
 //  Макрос кладёт в сообщение флаг flags["gm-hub"].card с готовыми
@@ -43,7 +43,7 @@
 
 import GMHub from "../core.js";
 
-const VERSION = "1.2.0";
+const VERSION = "1.3.0";
 const SCOPE = "gm-hub", KEY = "card";
 const LOG  = (...a) => console.log("gm-hub/cards |", ...a);
 const WARN = (...a) => console.warn("gm-hub/cards |", ...a);
@@ -242,6 +242,20 @@ async function apply(messageId, root = null) {
       return false;
     }
 
+    const spells=GMHub.lib?.("spellCards");
+    if (blast && card.targets.some(t=>checked.has(t.key) && t.damage?.some(d=>d.hex)) &&
+        (!globalThis.MidiQOL?.DamageOnlyWorkflow || !spells || srcTokenDoc?.parent!==canvas.scene)) {
+      ui.notifications.warn("Сглаз требует MIDI, GM Hub 2.5 и открытую сцену заклинателя.");
+      return false;
+    }
+    if (blast) for (const t of card.targets) {
+      if (!checked.has(t.key) || !t.damage?.some(d=>d.hex)) continue;
+      const token=await foundry.utils.fromUuid(t.tokenUuid);
+      if (!token?.object || !spells.hexOn(srcTokenDoc,token)) {
+        ui.notifications.warn("Метка Сглаза изменилась. Сверьте залп вручную.");
+        return false;
+      }
+    }
     // ── урон и общие эффекты ──
     if (!checked.size) { ui.notifications.info("Нет отмеченных целей."); return false; }
     if (game.users.activeGM?.id !== game.user.id) return false;
@@ -252,7 +266,7 @@ async function apply(messageId, root = null) {
       const a = await resolveActor(t.tokenUuid ?? t.actorUuid);
       if (!a) { report.push(`${t.name}: актор не найден`); continue; }
 
-      const parts = (t.damage ?? []).filter(d => Number(d.value) > 0);
+      const parts = (t.damage ?? []).filter(d => Number(d.value) > 0 || (t.blast && d.hex));
       if (parts.length) {
         const hpBefore = a.system?.attributes?.hp?.value ?? null;
         const damage = parts.map(d => ({
@@ -260,8 +274,16 @@ async function apply(messageId, root = null) {
         }));
         // Сопротивление и округление отдельно для каждого попадания.
         if (t.blast) {
-          for (const part of damage) {
-            try { await step(t.name+" · урон "+part.value,()=>a.applyDamage([part])); }
+          for (const [index,part] of damage.entries()) {
+            try {
+              if (part.value>0) await step(t.name+" · урон "+part.value,()=>a.applyDamage([part]));
+              const hex=parts[index].hex;
+              if (hex) {
+                const token=await foundry.utils.fromUuid(t.tokenUuid);
+                await step(t.name+" · Сглаз",()=>spells.bonus(srcTokenDoc,token,hex));
+                report.push(t.name+" · Сглаз передан MIDI, сверьте применение");
+              }
+            }
             catch (err) { WARN("урон луча", err); report.push(`${t.name}: проверьте урон луча (${part.value}) вручную`); }
           }
         } else await step(t.name+" · урон",()=>a.applyDamage(damage));
