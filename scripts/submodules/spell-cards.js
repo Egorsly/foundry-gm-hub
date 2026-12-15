@@ -1,5 +1,6 @@
-// GM Hub 2.5.0 · PHB 2014 · запрос игрока → расчёт ГМа → отдельное подтверждение.
+// GM Hub 2.6.0 · PHB 2014 · запрос игрока → расчёт ГМа → отдельное подтверждение.
 import GMHub from "../core.js";
+import { animate, loopName } from "./spell-fx.js?v=2.6.0";
 
 const scope = "gm-hub", key = "spellCard";
 const kit = () => GMHub.lib("kit"), durations = () => GMHub.lib("durations");
@@ -65,39 +66,60 @@ function hexOn(src,t) {
   const e=active(src.actor,"hex");
   return e && meta(e).target===t.uuid && t.actor.effects.some(x=>!x.disabled && meta(x)?.link===e.uuid) ? e : null;
 }
-async function request(id,ctx) {
+// Общий вход. Макрос формирует собственный бросок, карточку и сценарий визуала.
+async function cast(ctx,prepare) {
   const src=kit().resolveCaster(ctx)?.document;
   if (!src?.actor?.isOwner) return ui.notifications.warn("Выберите своего заклинателя.");
   return single(src.uuid,async()=>{
-    let anchor, ability, crit=false;
-    if (id==="aura" && (anchor=active(src.actor,"aura"))) id="pulse";
-    if (id==="hex" && (anchor=active(src.actor,"hex"))) {
-      id=await choose("Сглаз",[["transfer","Перенос"],["bonus","Попадание другой атакой"],["hex","Новый каст"]]);
-      if (!id) return;
-      if (id==="hex") anchor=null;
-    }
-    const targets=id==="aura"?[src]:kit().resolveTargets(ctx).map(t=>t.document);
-    const [label,base]=specs[id];
-    let level=anchor?meta(anchor).level:base;
-    if (["word","hands","whisper","hex","hold"].includes(id)) {
-      const pick=await choose(label+" · круг ячейки",Array.from({length:10-base},(_,i)=>[i+base,i+base]));
-      if (!pick) return;
-      level=Number(pick);
-    }
-    validate(id,src,targets,level);
-    if (id==="hex") {
-      ability=await choose("Помеха проверкам",Object.entries(abilities));
-      if (!ability) return;
-    }
-    if (id==="bonus") {
-      const hit=await choose(label,[["hit","Попадание"],["crit","Крит"]]);
-      if (!hit) return;
-      crit=hit==="crit";
-    }
-    await send({id,level,ability:ability??meta(anchor)?.ability??null,crit,anchor:anchor?.uuid??null,
-      src:src.uuid,actor:src.actor.uuid,source:src.name,turn:turn(),
-      targets:targets.map(t=>({uuid:t.uuid,actor:t.actor.uuid,name:t.name}))});
+    const targets=kit().resolveTargets(ctx).map(t=>t.document);
+    return prepare({src,targets,active:id=>active(src.actor,id)});
   });
+}
+async function slot(name,base) {
+  const v=await choose(name+" · круг ячейки",Array.from({length:10-base},(_,i)=>[i+base,i+base]));
+  return v?Number(v):null;
+}
+function save(src,ability) {
+  const dc=kit().spellDC(src.actor);
+  if (!dc) fail("Не удалось определить СЛ заклинаний.");
+  return {ability,dc};
+}
+function draft(id,src,targets,level,options={}) {
+  validate(id,src,targets,level);
+  return {id,level,ability:options.ability??null,crit:!!options.crit,
+    anchor:options.anchor?.uuid??null,src:src.uuid,actor:src.actor.uuid,source:src.name,
+    turn:turn(),targets:targets.map(t=>({uuid:t.uuid,actor:t.actor.uuid,name:t.name}))};
+}
+async function post(p,{card,fx,roll,save}) {
+  p.view=card;
+  p.fx=fx;
+  if (save) {
+    if (save.ability!==specs[p.id][3]) fail("Проверьте характеристику спасброска.");
+    p.save=save.ability;
+    p.dc=save.dc;
+  }
+  if (roll) {
+    p.dice=roll.formula;
+    p.roll=roll.total;
+  }
+  return send(p,roll?[roll]:[]);
+}
+function frame(p) {
+  const v=p.view;
+  if (!v) return summary(p);
+  const color=/^#[0-9a-f]{6}$/i.test(v.color)?v.color:"#624684";
+  const lines=Array.isArray(v.lines)?v.lines.slice(0,5):[];
+  return '<section style="border-left:4px solid '+color+';padding:6px 9px">'+
+    '<div style="font-size:11px;letter-spacing:1px">'+esc(v.tag)+'</div>'+
+    '<h3 style="margin:3px 0">'+esc(specs[p.id][0])+'</h3>'+
+    '<b>'+esc(p.source)+'</b> → '+p.targets.map(t=>esc(t.name)).join(", ")+
+    (p.anchor?" · без ячейки":" · круг "+esc(p.level))+
+    (p.dc?"<br>"+esc(abilities[specs[p.id][3]])+" · СЛ "+esc(p.dc):"")+
+    (p.formName?"<br>Форма · "+esc(p.formName):"")+
+    (p.dice?"<br><b>"+esc(p.dice)+" = "+esc(p.roll)+"</b>":"")+
+    lines.map(l=>"<div>"+esc(l)+"</div>").join("")+
+    (duration(p)?"<small>Заменит концентрацию · "+duration(p)/60+" мин</small>":"")+
+    "</section>";
 }
 function summary(p) {
   const [name,,,save,seconds,hint]=specs[p.id];
@@ -110,10 +132,10 @@ function summary(p) {
     (p.revert?"<br>Остаток урона "+p.overflow:p.repeat?"<br>Успех снимает состояние.":"<br>"+hint+
     (seconds?" · концентрация "+duration(p)/60+" мин · заменит прежнюю концентрацию":""));
 }
-async function send(p) {
+async function send(p,rolls=[]) {
   const users=game.users.filter(u=>u.isGM).map(u=>u.id);
   if (!users.length) fail("Нет получателя ГМ.");
-  return ChatMessage.create({whisper:users,content:summary(p),flags:{[scope]:{[key]:p}}});
+  return ChatMessage.create({whisper:users,content:frame(p),rolls,flags:{[scope]:{[key]:p}}});
 }
 function duration(p) {
   return p.id==="hex" ? (p.level>=5?24:p.level>=3?8:1)*3600 : specs[p.id][4];
@@ -147,13 +169,18 @@ async function context(p) {
   if (["hex","transfer"].includes(p.id) && !Object.hasOwn(abilities,p.ability)) fail("Не выбрана характеристика.");
   return {src,targets,anchor};
 }
-function formula(p,a) {
-  switch(p.id) {
-    case "word": return p.level+"d4 + ("+a.system.abilities.cha.mod+")";
-    case "pulse": return "2d6";
-    case "hands": case "whisper": return (p.level+2)+"d6";
-    case "bonus": return p.crit?"2d6":"1d6";
-  }
+// Ограничение полученного итога. Для старых запросов без броска нужен новый запуск.
+function checkTotal(p,a) {
+  const cha=a.system.abilities?.cha?.mod??0;
+  const limits={
+    word:[p.level+cha,p.level*4+cha],
+    hands:[p.level+2,(p.level+2)*6],whisper:[p.level+2,(p.level+2)*6],
+    bonus:p.crit?[2,12]:[1,6],pulse:[2,12]
+  };
+  const bounds=limits[p.id];
+  if (!bounds) return null;
+  if (!Number.isInteger(p.roll) || p.roll<bounds[0] || p.roll>bounds[1]) fail("Нет корректного броска. Повторите макрос версии 2.6.");
+  return p.roll;
 }
 function immune(id,a) {
   return id==="hold" && (typeOf(a)==="undead" || a.system.traits?.ci?.value?.has?.("paralyzed"));
@@ -163,10 +190,13 @@ function concentrationIds(a) {
 }
 async function calculate(p) {
   const {src,targets,effect}=await context(p);
-  const save=specs[p.id][3];
+  const save=p.save??specs[p.id][3];
+  if (save!==specs[p.id][3]) fail("Ошибка характеристики спаса.");
   if (!p.repeat && duration(p)) p.previous=concentrationIds(src.actor);
   if (save) {
-    p.dc=effect?meta(effect).dc:kit().spellDC(src.actor);
+    const dc=effect?meta(effect).dc:kit().spellDC(src.actor);
+    if (p.dc!=null && dc!==p.dc) fail("СЛ изменилась, повторите запрос.");
+    p.dc=dc;
     if (!p.dc) fail("Не удалось определить СЛ заклинаний.");
   }
   if (p.id==="poly") {
@@ -179,9 +209,7 @@ async function calculate(p) {
     if (!mode) return false;
     p.willing=mode==="willing";
   }
-  const dice=formula(p,src.actor);
-  const roll=dice?await new Roll(dice).evaluate():null;
-  p.roll=roll?.total??null;
+  const rolled=checkTotal(p,src.actor);
   p.results=[];
   for (const t of targets) {
     const a=t.actor, skip=!p.repeat && immune(p.id,a);
@@ -194,10 +222,10 @@ async function calculate(p) {
       if (!Number.isFinite(total)) return false;
     }
     const pass=deaf || (total!==null && total>=p.dc);
-    const value=roll?Math.max(0,Math.floor(roll.total/(pass?2:1))):null;
-    const apply=p.repeat?pass:!skip && (!pass || !!roll);
+    const value=rolled!==null?Math.max(0,Math.floor(rolled/(pass?2:1))):null;
+    const apply=p.repeat?pass:!skip && (!pass || rolled!==null);
     const outcome=autoFail?"автопровал":skip?"иммунитет":deaf?"глухота · успех":total===null?"":total+(pass?" · успех":" · провал");
-    const result=p.repeat?(pass?"снять":"оставить"):roll?dice+" = "+roll.total+" → "+value:
+    const result=p.repeat?(pass?"снять":"оставить"):rolled!==null?value+" · "+({word:"лечение",pulse:"лечение",bonus:"некротический",whisper:"психический",hands:"огонь"})[p.id]:
       apply?"наложить":"без эффекта";
     p.results.push({apply,value,pass,text:[outcome,result].filter(Boolean).join(" · ")});
   }
@@ -239,19 +267,24 @@ Hooks.on("renderChatMessageHTML",(msg,html)=>{
     };
     panel.append(b);
   }
-  button(ready?"Подтвердить применение":specs[p.id][3]||formulaPreview(p)?"Бросить":"Проверить цели",async()=>{
+  button(ready?"Подтвердить применение":specs[p.id][3]?"Бросить":"Проверить цели",async()=>{
     if (!ready) {
       if (p.revert || p.results) fail("Недопустимый запрос.");
       const copy=foundry.utils.deepClone(p);
       if (!msg.author?.isGM && copy.repeat) fail("Запрос повторного спасброска создаёт ГМ.");
+      if (copy.roll!=null && (msg.rolls?.length!==1 || msg.rolls[0].total!==copy.roll || msg.rolls[0].formula!==copy.dice))
+        fail("Числа не совпадают с броском сообщения. Отклоните запрос.");
       const source=await resolve(copy.src);
       if (!msg.author || !source?.actor?.testUserPermission(msg.author,"OWNER")) fail("Нет прав на заклинателя.");
       copy.source=source.name;
       for (const t of copy.targets) t.name=(await resolve(t.uuid))?.name;
       if (!["pulse","bonus","transfer"].includes(copy.id)) copy.anchor=null;
       if (!await calculate(copy) || !gm() || status(msg)) return;
+      await msg.setFlag(scope,"spellState","Подготовка результата · повтор заблокирован");
+      if (!gm()) fail("Активный ГМ сменился.");
+      const result=await send(copy);
+      if (!result) fail("Карточка результата не создана. Повторите макрос.");
       await msg.setFlag(scope,"spellState","Результаты в отдельной карточке");
-      await send(copy);
       return;
     }
     const selected=checks.map((c,i)=>c.checked && p.results[i].apply);
@@ -260,10 +293,9 @@ Hooks.on("renderChatMessageHTML",(msg,html)=>{
   });
   button("Отклонить",()=>msg.setFlag(scope,"spellState","Отклонено"));
 });
-function formulaPreview(p) { return ["word","pulse","bonus"].includes(p.id); }
 async function confirmSpell(msg,p,selected) {
   if (!gm() || !msg.author?.isGM || status(msg)) return;
-  if (["bonus"].includes(p.id) && !globalThis.MidiQOL?.DamageOnlyWorkflow) fail("Включите MIDI для Сглаза.");
+  if (p.id==="bonus" && !globalThis.MidiQOL?.DamageOnlyWorkflow) fail("Включите MIDI для Сглаза.");
   const ctx=p.revert?null:await context(p);
   if (ctx && !p.repeat && duration(p) && p.previous!==concentrationIds(ctx.src.actor))
     fail("Концентрация изменилась после броска. Отклоните старую карточку.");
@@ -271,7 +303,11 @@ async function confirmSpell(msg,p,selected) {
   if (!gm() || status(msg)) return;
   await msg.setFlag(scope,"spellState","Начато · при сбое сверить вручную, повтор заблокирован");
   if (!gm()) fail("Активный ГМ сменился.");
-  if (p.revert) await restore(p);
+  if (p.revert) {
+    await restore(p);
+    const token=await resolve(p.targets[0].uuid);
+    animate(p,token,token,{},null);
+  }
   else if (p.repeat) {
     if (selected[0]) await ctx.effect.delete();
   } else {
@@ -285,7 +321,7 @@ async function confirmSpell(msg,p,selected) {
       if (!selected[i]) continue;
       if (!gm()) fail("Активный ГМ сменился.");
       await applyOne(p,src,t,p.results[i],anchor);
-      animate(p.id,t);
+      animate(p,src,t,p.results[i],anchor);
     }
 
   }
@@ -301,6 +337,7 @@ async function concentrate(p,src,targets) {
     flags:{[scope]:{spell}}
   }]);
   if (!e) fail("Концентрация не создана.");
+  if (p.id==="aura") await e.update(durations().link({name:e.name},{anims:[loopName(src,e)]}));
   return e;
 }
 const add=(key,value,type="add")=>({key,value:String(value),type,priority:20});
@@ -338,6 +375,7 @@ async function applyOne(p,src,t,r,anchor) {
     id="hex";
   }
   const opts={concentration:src.actor,concentrationEffectId:anchor.id};
+  if (["protect","hold","hex","fire"].includes(id)) opts.anims=[loopName(t,anchor)];
   const lit=a.effects.some(e=>meta(e)?.id==="fire" && !e.disabled);
   if (id==="invisible") opts.restore=[{uuid:t.uuid,changes:{alpha:t.alpha}}];
   if (id==="fire") opts.restore=[{uuid:t.uuid,changes:{"light.dim":t.light.dim,"light.color":t.light.color}}];
@@ -364,22 +402,6 @@ async function bonus(src,t,total) {
   new MidiQOL.DamageOnlyWorkflow(src.actor,src,roll.total,"necrotic",[t.object],roll,
     {flavor:"Сглаз · некротический урон",itemCardId:"new"});
 }
-function animate(id,t) {
-  try {
-    if (!t.object || !globalThis.Sequence) return;
-    const files={
-      word:["jb2a.healing_generic.200px.green","jb2a.particles.outward.orange.02.04"],
-      whisper:["eskie-free.symbol.evil_face.01.purple","eskie-free.symbol.evil_face.01.blue"],
-      invisible:["jb2a.misty_step.01.purple"],protect:["jb2a.impact_themed.heart.pink"],
-      hands:["jb2a.particles.outward.orange.02.04"]
-    };
-    const f=kit().pickFile(files[id==="pulse"?"word":id]??["jb2a.particles.swirl.purple.01.01","jb2a.impact.010.purple"]);
-    if (f) new Sequence().effect().file(f).atLocation(t.object).scaleToObject(1.6).duration(1800).fadeOut(400).play()
-      .catch(warn);
-  } catch(e) { console.warn("gm-hub/spellCards | анимация",e); }
-}
-
-// Превращение dnd5e 6.1.2. Храним связь на токене, который остаётся при замене актора.
 async function transform(p,src,t,anchor) {
   const beast=game.actors.get(p.form);
   const a=t.actor;
@@ -401,7 +423,7 @@ async function transform(p,src,t,anchor) {
     }
   }
   await current.setFlag(scope,"poly",{link:anchor.uuid,original:p.actor,src:p.src,source:p.source,
-    target:current.uuid,actor:current.actor.uuid,overflow:0,cast:foundry.utils.randomID()});
+    fx:p.fx??[],target:current.uuid,actor:current.actor.uuid,overflow:0,cast:foundry.utils.randomID()});
 }
 async function restore(p) {
   const t=await resolve(p.targets[0].uuid), f=t?.getFlag(scope,"poly");
@@ -426,7 +448,7 @@ async function checkForm(t,amount=0) {
     if (f.message && game.messages.has(f.message)) return;
     if (t.actor.system.attributes.hp.value>0 && await resolve(f.link)) return;
     const msg=await send({id:"poly",src:f.src,actor:f.actor,source:f.source,level:4,revert:true,
-      cast:f.cast,overflow:amount,targets:[{uuid:t.uuid,name:t.name}],results:[{text:"Вернуть исходную форму",apply:true}]});
+      cast:f.cast,fx:f.fx??[],overflow:amount,targets:[{uuid:t.uuid,name:t.name}],results:[{text:"Вернуть исходную форму",apply:true}]});
     await t.setFlag(scope,"poly.message",msg.id);
   });
 }
@@ -477,7 +499,7 @@ Hooks.on("updateCombat",(c,changes)=>{
 Hooks.on("deleteCombat",c=>turns.delete(c.id));
 Hooks.on("updateWorldTime",()=>single("sweep",sweep));
 GMHub.register({
-  name:"spellCards",local:{request,hexOn,bonus},
+  name:"spellCards",local:{cast,slot,choose,save,draft,post,hexOn,bonus,meta,abilities},
   onReady:()=>{
     for (const c of game.combats) remember(c);
     if (game.user.isGM) {
