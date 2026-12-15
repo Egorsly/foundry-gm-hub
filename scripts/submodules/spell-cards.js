@@ -1,6 +1,6 @@
-// GM Hub 2.6.0 · PHB 2014 · запрос игрока → расчёт ГМа → отдельное подтверждение.
+// GM Hub 2.6.1 · PHB 2014 · запрос игрока → расчёт ГМа → отдельное подтверждение.
 import GMHub from "../core.js";
-import { animate, loopName } from "./spell-fx.js?v=2.6.0";
+import { animate, loopName } from "./spell-fx.js?v=2.6.1";
 
 const scope = "gm-hub", key = "spellCard";
 const kit = () => GMHub.lib("kit"), durations = () => GMHub.lib("durations");
@@ -115,7 +115,7 @@ function frame(p) {
     '<b>'+esc(p.source)+'</b> → '+p.targets.map(t=>esc(t.name)).join(", ")+
     (p.anchor?" · без ячейки":" · круг "+esc(p.level))+
     (p.dc?"<br>"+esc(abilities[specs[p.id][3]])+" · СЛ "+esc(p.dc):"")+
-    (p.formName?"<br>Форма · "+esc(p.formName):"")+
+    (p.formName?"<br><b>Форма · "+esc(p.formName)+" · ПО "+esc(p.formCR)+"</b>":"")+
     (p.dice?"<br><b>"+esc(p.dice)+" = "+esc(p.roll)+"</b>":"")+
     lines.map(l=>"<div>"+esc(l)+"</div>").join("")+
     (duration(p)?"<small>Заменит концентрацию · "+duration(p)/60+" мин</small>":"")+
@@ -200,11 +200,10 @@ async function calculate(p) {
     if (!p.dc) fail("Не удалось определить СЛ заклинаний.");
   }
   if (p.id==="poly") {
-    const a=targets[0].actor, limit=a.system.details.cr ?? a.system.details.level;
-    const forms=game.actors.filter(f=>f.type==="npc" && typeOf(f)==="beast" && f.system.details.cr<=limit);
-    const form=await choose("Полиморф · зверь до ПО "+limit, forms.map(f=>[f.id,f.name+" · "+f.system.details.cr]));
-    if (!form) return false;
-    p.form=form; p.formName=game.actors.get(form).name;
+    const beast=await GMHub.lib("wildshape").polymorphBeast(targets[0].actor,p.form);
+    p.formName=beast.name;
+    p.formUuid=beast.uuid;
+    p.formCR=beast.system.details.cr;
     const mode=await choose("Полиморф",[["save","Спасбросок"],["willing","Согласна"]]);
     if (!mode) return false;
     p.willing=mode==="willing";
@@ -267,7 +266,7 @@ Hooks.on("renderChatMessageHTML",(msg,html)=>{
     };
     panel.append(b);
   }
-  button(ready?"Подтвердить применение":specs[p.id][3]?"Бросить":"Проверить цели",async()=>{
+  button(ready?"Подтвердить применение":p.id==="poly"?"Согласие или спасбросок":specs[p.id][3]?"Бросить":"Проверить цели",async()=>{
     if (!ready) {
       if (p.revert || p.results) fail("Недопустимый запрос.");
       const copy=foundry.utils.deepClone(p);
@@ -297,6 +296,12 @@ async function confirmSpell(msg,p,selected) {
   if (!gm() || !msg.author?.isGM || status(msg)) return;
   if (p.id==="bonus" && !globalThis.MidiQOL?.DamageOnlyWorkflow) fail("Включите MIDI для Сглаза.");
   const ctx=p.revert?null:await context(p);
+  if (ctx && p.id==="poly" && selected[0]) {
+    const beast=await GMHub.lib("wildshape").polymorphBeast(ctx.targets[0].actor,p.form);
+    if (beast.uuid!==p.formUuid || beast.name!==p.formName || beast.system.details.cr!==p.formCR)
+      fail("Форма изменилась после броска. Повторите выбор.");
+    ctx.beast=beast;
+  }
   if (ctx && !p.repeat && duration(p) && p.previous!==concentrationIds(ctx.src.actor))
     fail("Концентрация изменилась после броска. Отклоните старую карточку.");
   if (p.revert && (await resolve(p.targets[0].uuid))?.parent!==canvas.scene) fail("Откройте сцену формы.");
@@ -320,7 +325,7 @@ async function confirmSpell(msg,p,selected) {
     for (const [i,t] of targets.entries()) {
       if (!selected[i]) continue;
       if (!gm()) fail("Активный ГМ сменился.");
-      await applyOne(p,src,t,p.results[i],anchor);
+      await applyOne(p,src,t,p.results[i],anchor,ctx.beast);
       animate(p,src,t,p.results[i],anchor);
     }
 
@@ -355,7 +360,7 @@ function changes(id,p) {
     default:return [];
   }
 }
-async function applyOne(p,src,t,r,anchor) {
+async function applyOne(p,src,t,r,anchor,beast) {
   let id=p.id;
   const a=t.actor;
   if (id==="pulse" && p.turn) await anchor.update({"flags.gm-hub.spell.pulse":p.turn});
@@ -367,7 +372,7 @@ async function applyOne(p,src,t,r,anchor) {
   }
   if (id==="bonus") return bonus(src,t,p.roll);
   if (id==="aura") return;
-  if (id==="poly") return transform(p,src,t,anchor);
+  if (id==="poly") return transform(p,src,t,anchor,beast);
   if (id==="transfer") {
     const old=await resolve(meta(anchor).target);
     for (const e of old?.actor?.effects??[]) if (meta(e)?.link===anchor.uuid) await e.delete();
@@ -402,11 +407,8 @@ async function bonus(src,t,total) {
   new MidiQOL.DamageOnlyWorkflow(src.actor,src,roll.total,"necrotic",[t.object],roll,
     {flavor:"Сглаз · некротический урон",itemCardId:"new"});
 }
-async function transform(p,src,t,anchor) {
-  const beast=game.actors.get(p.form);
+async function transform(p,src,t,anchor,beast) {
   const a=t.actor;
-  if (typeOf(beast)!=="beast" || beast.system.details.cr>(a.system.details.cr??a.system.details.level))
-    fail("Недопустимый ПО зверя.");
   const Settings=globalThis.dnd5e?.dataModels?.settings?.TransformationSetting ??
     (await import("/systems/dnd5e/module/data/settings/transformation-setting.mjs")).default;
   const settings=new Settings({preset:"polymorph",keep:[],merge:[],transformTokens:true});

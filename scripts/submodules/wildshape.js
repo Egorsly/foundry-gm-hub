@@ -1,5 +1,5 @@
 // ══════════════════════════════════════════════════════════
-//  GM Hub — подмодуль "wildshape"  v2.1.0
+//  GM Hub — подмодуль "wildshape"  v2.1.1
 //  Дикая форма друида (PHB 2014) для Foundry VTT v14 / dnd5e 6.1.x
 //
 //  ЧТО ДЕЛАЕТ:
@@ -50,7 +50,7 @@ import GMHub from "../core.js";
 const MODULE_ID = "gm-hub";
 const SCOPE     = MODULE_ID;
 const KEY       = "wildshape";
-const VERSION   = "2.1.0";
+const VERSION   = "2.1.1";
 
 const LOG  = (...a) => console.log(`gm-hub/wildshape |`, ...a);
 const WARN = (...a) => console.warn(`gm-hub/wildshape |`, ...a);
@@ -439,6 +439,44 @@ async function backfillCR(forms, limit = 60) {
   }
   if (holes.length) LOG(`CR не было в индексе у ${holes.length} форм, вычитал из статблоков: ${fixed}.`);
   return fixed;
+}
+
+// Полиморф использует источники Дикой формы, но предел задаёт цель заклинания.
+function polymorphLimit(actor) {
+  const d = actor?.system?.details;
+  const n = parseCR(actor?.type === "character" ? d?.level : d?.cr ?? d?.level);
+  if (!Number.isFinite(n) || n < 0) throw Error("Полиморф · не удалось определить ПО или уровень цели.");
+  return n;
+}
+
+function validBeast(form, limit) {
+  return form.kind === "beast" && Number.isFinite(form.cr) && form.cr >= 0 && form.cr <= limit;
+}
+
+async function polymorphCatalog(target) {
+  const limit = polymorphLimit(target);
+  const { forms } = await GMHub.lib(KEY).catalog(null);
+  const byUuid = new Map(forms.filter(f => validBeast(f, limit)).map(f => [f.uuid, f]));
+  // Сохраняем доступных игроку зверей мира, даже если они вне папки друида.
+  for (const a of game.actors) {
+    if (a.type !== "npc" || a.isPolymorphed || !isBeast(typeWordOf(a)) ||
+        !a.testUserPermission(game.user, "LIMITED")) continue;
+    const form = entryToForm(a, a.uuid, "Акторы мира");
+    if (validBeast(form, limit)) byUuid.set(a.uuid, form);
+  }
+  return { limit:crLabel(limit), forms:[...byUuid.values()].sort((a,b) =>
+    a.cr-b.cr || a.name.localeCompare(b.name, "ru")) };
+}
+
+async function polymorphBeast(target, uuid) {
+  const limit = polymorphLimit(target);
+  if (typeof uuid !== "string" || !/^(Actor\.[\w-]+|Compendium\.[\w.-]+)$/.test(uuid))
+    throw Error("Полиморф · выберите форму в новом макросе.");
+  const a = await foundry.utils.fromUuid(uuid);
+  if (!a || a.documentName !== "Actor" || a.type !== "npc" || a.isPolymorphed ||
+      !isBeast(typeWordOf(a)) || !validBeast(entryToForm(a,a.uuid,""), limit))
+    throw Error("Полиморф · зверь недоступен или его ПО превышает предел цели.");
+  return a;
 }
 
 async function buildCatalog(actorUuid, opts = {}) {
@@ -1351,6 +1389,7 @@ GMHub.register({
   },
 
   local: {
+    polymorphCatalog, polymorphBeast,
     // Правила для актора: уровень, круг, лимиты, использования.
     rules: async (actorUuid) => {
       const { actor } = await resolveAny(actorUuid);
