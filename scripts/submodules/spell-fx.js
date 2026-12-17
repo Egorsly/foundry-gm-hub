@@ -15,7 +15,7 @@ export function animate(p,src,t,result,anchor) {
       if (layer.beam && (!caster || src===t)) continue;
       const files=Array.isArray(layer.files)?layer.files.slice(0,6):[];
       const file=kit().pickFile(files.filter(k=>typeof k==="string" &&
-        /^(jb2a|eskie-free|animated-spell-effects-cartoon)\.[a-z0-9_ .-]{1,110}$/i.test(k) && !k.includes("..")));
+        /^(jb2a|blfx|eskie-free|animated-spell-effects-cartoon)\.[a-z0-9_ .-]{1,110}$/i.test(k) && !k.includes("..") && !/\.sound(?:\.|$)/i.test(k)));
       if (!file && !layer.glow) continue;
       const s=new Sequence();
       const f=s.effect();

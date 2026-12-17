@@ -1,5 +1,5 @@
 // ══════════════════════════════════════════════════════════
-//  GM Hub — подмодуль "flight"  v1.2.1
+//  GM Hub — подмодуль "flight"  v1.2.2
 //
 //  Полёт токена (крылья / левитация): токен поднимается над землёй,
 //  увеличивается, покачивается; под ним остаётся тень.
@@ -51,7 +51,7 @@ const ERR = (...a) => console.error("gm-hub/flight |", ...a);
 
 const SCOPE = "gm-hub";
 const KEY   = "flight";
-const VER   = "1.2.1";
+const VER   = "1.2.2";
 
 // Значения по умолчанию. Макрос может переопределить любое.
 const DEFAULTS = {
@@ -528,7 +528,9 @@ async function playEffects(tok, c) {
   }
 
   if (c.showWings) {
-    const file = `eskie.wings.${c.wing}.${c.version}`;
+    const custom = `eskie.wings.${c.wing}.${c.version}`;
+    const file = Sequencer.Database.entryExists(custom) ? custom : (c.wing === "devil"
+      ? "blfx.ability.wings1.fly.loop.burning.color1" : "blfx.ability.wings1.fly.loop.color1");
     if (!Sequencer.Database.entryExists(file)) {
       GMHub.warn(`Полёт: нет анимации «${file}» — крылья пропущены.`);
     } else {

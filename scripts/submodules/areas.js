@@ -1,5 +1,5 @@
 // ══════════════════════════════════════════════════════════
-//  GM Hub — подмодуль "areas"  v1.9
+//  GM Hub — подмодуль "areas"  v1.9.1
 //  Слежение за токенами внутри шаблонов заклинаний, пока шаблон живёт.
 //
 //  Движок общий, заклинания — декларативные определения (см. DEFS).
@@ -98,7 +98,7 @@ const DEFS = [
     match: ["хадар", "hadar"],
     durationRounds: 10,
     light: { negative: true, priority: 10, color: "#000000", alpha: 0.5 },
-    anim: ["jb2a.darkness.black", "jb2a.fog_cloud.03.purple", "jb2a.energy_field.02.below.purple"],
+    anim: ["jb2a.darkness.black", "jb2a.energy_field.02.below.purple", "jb2a.fog_cloud.02.white"],
     color: "#2a0b3d",
     effects: [{
       full: true,
@@ -112,7 +112,7 @@ const DEFS = [
     id: "daggers",
     match: ["облако кинжалов", "cloud of daggers"],
     durationRounds: 10,
-    anim: ["jb2a.cloud_of_daggers.blue", "jb2a.cloud_of_daggers.purple"],
+    anim: ["jb2a.cloud_of_daggers.daggers.blue", "jb2a.cloud_of_daggers.daggers.purple"],
     color: "#3a4a8a",
     enter:     { damage: "4d4", type: "slashing", label: "Облако кинжалов" },
     turnStart: { damage: "4d4", type: "slashing", label: "Облако кинжалов" }
@@ -127,8 +127,8 @@ const DEFS = [
     hideTemplate: true,
     sharedTurn: true,
     durationRounds: 100,                       // 10 минут
-    anim: ["jb2a.spirit_guardians.dark_blue.no_ring", "jb2a.spirit_guardians.dark_blue",
-           "jb2a.spirit_guardians.blue.no_ring", "jb2a.spirit_guardians.blue"],
+    anim: ["jb2a.spirit_guardians.dark_blue.no_ring", "jb2a.spirit_guardians.dark_blue.spirits",
+           "jb2a.spirit_guardians.blue.no_ring", "jb2a.spirit_guardians.blue.spirits"],
     animScale: 2.0,                            // в радиусах: 2 = ровно по кругу
     animOpacity: 0.9,
     color: "#3a5a9a",
@@ -145,7 +145,7 @@ const DEFS = [
   }
 ];
 
-const VERSION = "1.9";
+const VERSION = "1.9.1";
 const F    = "area";
 const INIT = "areaInit";
 const SAVEQ = "areaSave";     // флаг карточки «брось спасбросок»

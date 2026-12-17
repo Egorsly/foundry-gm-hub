@@ -1,5 +1,5 @@
 // ══════════════════════════════════════════════════════════
-//  GM Hub — подмодуль "stunning"  v3.0.0
+//  GM Hub — подмодуль "stunning"  v3.0.1
 //  Шокирующий удар монаха (Stunning Strike, PHB 2014) + анимации ударов.
 //
 //  Раньше жил в макросе Stunning_Strike.js v2.4, а посох монаха
@@ -22,7 +22,7 @@
 
 import GMHub from "../core.js";
 
-const VERSION = "3.0.0";
+const VERSION = "3.0.1";
 const LABEL   = "Шокирующий удар";
 const LOG  = (...a) => console.log("gm-hub/stunning |", ...a);
 const WARN = (...a) => console.warn("gm-hub/stunning |", ...a);
@@ -86,11 +86,11 @@ const CFG = {
 
   FX: {
     CHARGE_FLASH: "jb2a.sacred_flame.target.blue",
-    AURA:         "eskie.aura.token.generic.02.blue",
+    AURA:         "jb2a.energy_strands.overlay.blue.01",
     INWARD:       "jb2a.particles.inward.blue.01.01",
-    FLOWER:       "eskie.nature.flower.particle.01.blue",
-    SLICE:        "eskie.slice.01.white.colorless",
-    VELOCITY:     "eskie.velocity.01.white",
+    FLOWER:       "jb2a.particles.inward.white.02.03",
+    SLICE:        "jb2a.impact.004.blue",
+    VELOCITY:     "jb2a.particles.outward.blue.01.04",
     FIST:         "jb2a.melee_generic.creature_attack.fist.002.blue",
     LEAVES:       "jb2a.swirling_leaves.outburst.01.pink",
     IMPACT:       "jb2a.impact.010.blue",
