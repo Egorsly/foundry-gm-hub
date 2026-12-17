@@ -1,6 +1,6 @@
-// GM Hub 2.6.3 · PHB 2014 · запрос игрока → расчёт ГМа → отдельное подтверждение.
+// GM Hub 2.6.4 · PHB 2014 · запрос игрока → расчёт ГМа → отдельное подтверждение.
 import GMHub from "../core.js";
-import { animate, loopName } from "./spell-fx.js?v=2.6.3";
+import { animate, loopName } from "./spell-fx.js?v=2.6.4";
 
 const scope = "gm-hub", key = "spellCard";
 const kit = () => GMHub.lib("kit"), durations = () => GMHub.lib("durations");
@@ -114,6 +114,7 @@ function frame(p) {
     '<h3 style="margin:3px 0">'+esc(specs[p.id][0])+'</h3>'+
     '<b>'+esc(p.source)+'</b> → '+p.targets.map(t=>esc(t.name)).join(", ")+
     (p.anchor?" · без ячейки":" · круг "+esc(p.level))+
+    (p.id==="aura" && p.auraItem?"<br>Действие · списать ячейку "+(p.auraSlot==="pact"?"договора":"заклинаний"):"")+
     (p.dc?"<br>"+esc(abilities[specs[p.id][3]])+" · СЛ "+esc(p.dc):"")+
     (p.formName?"<br><b>Форма · "+esc(p.formName)+" · ПО "+esc(p.formCR)+"</b>":"")+
     (p.dice?"<br><b>"+esc(p.dice)+" = "+esc(p.roll)+"</b>":"")+
@@ -140,6 +141,48 @@ async function send(p,rolls=[]) {
 function duration(p) {
   return p.id==="hex" ? (p.level>=5?24:p.level>=3?8:1)*3600 : specs[p.id][4];
 }
+// ItemMacro Ауры. Панельные карточки без предмета сохраняют ручной расход.
+function auraSlots(actor) {
+  const slots=[];
+  const spells=actor.system.spells??{};
+  for (const key of ["spell3","spell4","spell5","spell6","spell7","spell8","spell9","pact"]) {
+    const pool=spells[key], level=key==="pact"?pool?.level:Number(key.slice(5));
+    if (!Number.isInteger(level) || level<3 || level>9 || !Number.isInteger(pool?.value) || pool.value<1) continue;
+    slots.push({key,level,value:pool.value,label:(key==="pact"?"Договор · ":"")+level+" круг · осталось "+pool.value});
+  }
+  return slots;
+}
+function auraCost(p,src) {
+  if (!["aura","pulse"].includes(p.id) || p.auraItem==null) return null;
+  const actor=src.actor, item=actor.items.get(p.auraItem);
+  if (item?.type!=="spell" || Number(item.system.level)!==3) fail("Проверьте заклинание Ауры на листе.");
+  if (p.turn!==turn() || (p.turn && game.combat.combatant?.tokenId!==src.id))
+    fail("Используйте Ауру в свой ход.");
+  const kind=p.id==="pulse"?"bonus":"action";
+  const hud=game.modules?.get("bg3-hud")?.api?.economy;
+  if (p.turn && hud?.canPay && game.settings.get("bg3-hud","economyMode")==="block" && !hud.canPay(actor,kind))
+    fail("Нет доступного действия для Ауры.");
+  if (p.id==="pulse") return {kind};
+  if (active(actor,"aura")) fail("Аура уже действует. Повторите запуск для лечения.");
+  const slot=auraSlots(actor).find(s=>s.key===p.auraSlot && s.level===p.level);
+  if (!slot) fail("Выбранная ячейка недоступна. Повторите запуск Ауры.");
+  return {kind,slot};
+}
+async function payAura(p,src) {
+  const cost=auraCost(p,src);
+  if (!cost) return;
+  const a=src.actor, hud=game.modules?.get("bg3-hud")?.api?.economy;
+  if (hud?.payCost && p.turn) {
+    const payment=await hud.payCost(a,cost.kind,{label:specs[p.id][0]});
+    if (payment?.ok===false) fail("Не удалось учесть действие Ауры.");
+  }
+  if (cost.slot) {
+    const {key,level}=cost.slot;
+    const pool=auraSlots(a).find(s=>s.key===key && s.level===level);
+    if (!pool) fail("Ячейка Ауры изменилась во время применения. Сверьте расход действия.");
+    await a.update({["system.spells."+key+".value"]:pool.value-1});
+  }
+}
 async function context(p) {
   const src=await resolve(p.src), targets=await Promise.all(p.targets.map(t=>resolve(t.uuid)));
   if (!src?.actor || src.actor.uuid!==p.actor || targets.some((t,i)=>!t?.actor || t.actor.uuid!==p.targets[i].actor))
@@ -151,6 +194,7 @@ async function context(p) {
     return {src,targets,effect};
   }
   validate(p.id,src,targets,p.level);
+  auraCost(p,src);
   const anchor=p.anchor && await resolve(p.anchor);
   if (["pulse","transfer","bonus"].includes(p.id)) {
     if (!anchor || anchor.disabled || anchor.parent.uuid!==src.actor.uuid ||
@@ -318,6 +362,7 @@ async function confirmSpell(msg,p,selected) {
   } else {
     const {src,targets}=ctx;
     let anchor=ctx.anchor;
+    if (selected.some(Boolean)) await payAura(p,src);
     if (duration(p)) {
       if (selected.some(Boolean)) anchor=await concentrate(p,src,targets);
       else for (const e of src.actor.effects.filter(e=>e.statuses.has("concentrating") || meta(e)?.anchor)) await e.delete();
@@ -501,7 +546,7 @@ Hooks.on("updateCombat",(c,changes)=>{
 Hooks.on("deleteCombat",c=>turns.delete(c.id));
 Hooks.on("updateWorldTime",()=>single("sweep",sweep));
 GMHub.register({
-  name:"spellCards",local:{cast,slot,choose,save,draft,post,hexOn,bonus,meta,abilities},
+  name:"spellCards",local:{cast,slot,choose,auraSlots,save,draft,post,hexOn,bonus,meta,abilities},
   onReady:()=>{
     for (const c of game.combats) remember(c);
     if (game.user.isGM) {
