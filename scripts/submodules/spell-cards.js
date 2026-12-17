@@ -1,6 +1,6 @@
-// GM Hub 2.6.2 · PHB 2014 · запрос игрока → расчёт ГМа → отдельное подтверждение.
+// GM Hub 2.6.3 · PHB 2014 · запрос игрока → расчёт ГМа → отдельное подтверждение.
 import GMHub from "../core.js";
-import { animate, loopName } from "./spell-fx.js?v=2.6.2";
+import { animate, loopName } from "./spell-fx.js?v=2.6.3";
 
 const scope = "gm-hub", key = "spellCard";
 const kit = () => GMHub.lib("kit"), durations = () => GMHub.lib("durations");

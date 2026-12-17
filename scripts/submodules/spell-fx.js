@@ -3,8 +3,38 @@ const kit=()=>GMHub.lib("kit");
 const warn=e=>console.warn("gm-hub/spell-fx |",e);
 // Параметры из чата — только данные. Имена методов, пути, скрипты и UUID не принимаются.
 export function loopName(t,anchor) { return "hub-spell-"+anchor.id+"-"+t.id; }
+// Для постоянного поля используем размер в пикселях сцены, как в areas.
+async function auraField(target,files,loop,anchor,layer,clamp) {
+  const diameter=60*canvas.grid.size/(canvas.scene.grid.distance||5);
+  for (const file of files) {
+    if (!kit().pickFile([file])) continue;
+    try {
+      const sequence=new Sequence();
+      sequence.effect().file(file).size(diameter)
+        .attachTo(target,{bindAlpha:false,bindRotation:false,bindVisibility:true})
+        .belowTokens().opacity(clamp(layer.opacity,0.35,1,0.65))
+        .fadeIn(clamp(layer.fadeIn,0,2000,750)).fadeOut(400)
+        .persist().name(loop);
+      await sequence.play();
+    } catch (error) {
+      console.warn("gm-hub/spell-fx | aura · ошибка поля",file,error);
+      continue;
+    }
+    const current=await foundry.utils.fromUuid(anchor.uuid);
+    if (!current || current.disabled) await Sequencer.EffectManager.endEffects({name:loop});
+    else console.info("gm-hub/spell-fx | aura · поле",file,diameter,loop);
+    return;
+  }
+  console.warn("gm-hub/spell-fx | aura · нет доступного поля",files);
+  globalThis.ui?.notifications?.warn("Аура действует, но поле не запустилось. Проверьте BLFX и JB2A.");
+}
 export function animate(p,src,t,result,anchor) {
-  if (!globalThis.Sequence || !t.object || !Array.isArray(p.fx)) return;
+  const aura=p.id==="aura" || p.id==="pulse";
+  if (!globalThis.Sequence || !t.object || !Array.isArray(p.fx)) {
+    if (aura) console.warn("gm-hub/spell-fx | aura · нет анимации",{
+      sequence:!!globalThis.Sequence,token:!!t.object,layers:p.fx?.length});
+    return;
+  }
   const clamp=(n,min,max,base)=>Number.isFinite(n)?Math.min(max,Math.max(min,n)):base;
   const target=t.object, caster=src.object, w=t.width||1;
   const loop=anchor && loopName(t,anchor);
@@ -14,9 +44,17 @@ export function animate(p,src,t,result,anchor) {
       if (layer.loop && (!loop || !["protect","hold","hex","transfer","fire","aura"].includes(p.id))) continue;
       if (layer.beam && (!caster || src===t)) continue;
       const files=Array.isArray(layer.files)?layer.files.slice(0,6):[];
-      const file=kit().pickFile(files.filter(k=>typeof k==="string" &&
-        /^(jb2a|blfx|eskie-free|animated-spell-effects-cartoon)\.[a-z0-9_ .-]{1,110}$/i.test(k) && !k.includes("..") && !/\.sound(?:\.|$)/i.test(k)));
-      if (!file && !layer.glow) continue;
+      const candidates=files.filter(k=>typeof k==="string" &&
+        /^(jb2a|blfx|eskie-free|animated-spell-effects-cartoon)\.[a-z0-9_ .-]{1,110}$/i.test(k) && !k.includes("..") && !/\.sound(?:\.|$)/i.test(k));
+      if (p.id==="aura" && layer.loop && layer.radius) {
+        auraField(target,candidates,loop,anchor,layer,clamp).catch(warn);
+        continue;
+      }
+      const file=kit().pickFile(candidates);
+      if (!file && !layer.glow) {
+        if (aura) console.warn("gm-hub/spell-fx | aura · пропущен слой",p.id,candidates);
+        continue;
+      }
       const s=new Sequence();
       const f=s.effect();
       if (layer.glow) {
@@ -32,7 +70,6 @@ export function animate(p,src,t,result,anchor) {
       }
       if (!layer.beam) {
         if (layer.absolute) f.scale(clamp(layer.absolute,0.05,2,0.25)*w);
-        else if (layer.radius && p.id==="aura") f.size(60/(canvas.scene.grid.distance||5),{gridUnits:true});
         else f.scaleToObject(clamp(layer.scale,0.1,4,1.5));
       }
       f.fadeIn(clamp(layer.fadeIn,0,2000,100)).fadeOut(clamp(layer.fadeOut,0,2000,400))
