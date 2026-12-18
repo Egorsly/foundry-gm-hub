@@ -1,7 +1,8 @@
-import { createSaveRequests } from "./save-requests.js?v=2.9.0";
-// GM Hub 2.9.0 · PHB 2014 · запрос игрока → расчёт ГМа → отдельное подтверждение.
+import { installSlowVisuals } from "./slow-visuals.js?v=2.9.1";
+import { createSaveRequests } from "./save-requests.js?v=2.9.1";
+// GM Hub 2.9.1 · PHB 2014 · запрос игрока → расчёт ГМа → отдельное подтверждение.
 import GMHub from "../core.js";
-import { animate, loopName } from "./spell-fx.js?v=2.9.0";
+import { animate, loopName } from "./spell-fx.js?v=2.9.1";
 
 const scope = "gm-hub", key = "spellCard";
 const kit = () => GMHub.lib("kit"), durations = () => GMHub.lib("durations");
@@ -591,7 +592,7 @@ async function applyOne(p,src,t,r,anchor,beast) {
   const spell={id,alpha:t.alpha,ability:p.ability??null,src:p.src,link:anchor.uuid,dc:p.dc??null,target:t.uuid,level:p.level};
   const data=durations().link({
     name:specs[id][0]+(id==="hex"?" · "+abilities[p.ability]:""),origin:anchor.uuid,
-    img:({hold:"icons/svg/paralysis.svg",invisible:"icons/svg/invisible.svg",slow:"icons/svg/clockwork.svg"})[id]??"icons/svg/aura.svg",
+    img:({hold:"icons/svg/paralysis.svg",invisible:"icons/svg/invisible.svg",slow:"modules/gm-hub/icons/slow.svg"})[id]??"icons/svg/aura.svg",
     statuses:id==="hold"?["paralyzed"]:id==="invisible" && !lit?["invisible"]:[],
     system:{changes:changes(id,p)},flags:{[scope]:{spell}}
   },opts);
@@ -707,6 +708,7 @@ Hooks.on("updateWorldTime",()=>single("sweep",sweep));
 GMHub.register({
   name:"spellCards",local:{saves,cast,slowArea,itemCast,itemCost,payItem,turn,slot,choose,auraSlots,save,draft,post,hexOn,bonus,meta,abilities},
   onReady:()=>{
+    installSlowVisuals(animate);
     saves.recover();
     for (const c of game.combats) remember(c);
     if (game.user.isGM) {
