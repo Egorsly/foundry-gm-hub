@@ -1,6 +1,7 @@
-// GM Hub 2.8.0 · PHB 2014 · запрос игрока → расчёт ГМа → отдельное подтверждение.
+import { createSaveRequests } from "./save-requests.js?v=2.9.0";
+// GM Hub 2.9.0 · PHB 2014 · запрос игрока → расчёт ГМа → отдельное подтверждение.
 import GMHub from "../core.js";
-import { animate, loopName } from "./spell-fx.js?v=2.8.0";
+import { animate, loopName } from "./spell-fx.js?v=2.9.0";
 
 const scope = "gm-hub", key = "spellCard";
 const kit = () => GMHub.lib("kit"), durations = () => GMHub.lib("durations");
@@ -310,7 +311,27 @@ function immune(id,a) {
 function concentrationIds(a) {
   return a.effects.filter(e=>e.statuses.has("concentrating") || meta(e)?.anchor).map(e=>e.id).sort().join("/");
 }
-async function calculate(p) {
+const saves=createSaveRequests({scope,gm,esc,resolve,warn,complete:completeSave});
+function outcome(p,rolled,total,skip=false,autoFail=false,deaf=false,mode=null,by=null) {
+  const pass=deaf || (total!==null && total>=p.dc);
+  const value=rolled!==null?Math.max(0,Math.floor(rolled/(pass?2:1))):null;
+  const apply=p.repeat?pass:!skip && (!pass || rolled!==null);
+  const label=autoFail?"автопровал":skip?"иммунитет":deaf?"глухота · успех":total===null?"":total+(pass?" · успех":" · провал");
+  const result=p.repeat?(pass?"снять":"оставить"):rolled!==null?value+" · "+({word:"лечение",pulse:"лечение",bonus:"некротический",whisper:"психический",hands:"огонь"})[p.id]:
+    apply?"наложить":"без эффекта";
+  return {apply,value,pass,text:[by,mode && saves.labels[mode],label,result].filter(Boolean).join(" · ")};
+}
+async function completeSave(msg,q,die,by) {
+  if (q.kind==="area") return GMHub.lib("areas").acceptSave(msg,q,die);
+  const p=foundry.utils.deepClone(msg.getFlag(scope,key));
+  const pending=p?.results?.[q.index]?.waiting;
+  if (!pending || pending.user!==q.user || pending.token!==q.token || pending.actor!==q.actor ||
+      pending.mode!==q.mode || p.dc!==q.dc || specs[p.id][3]!==q.ability) return false;
+  p.results[q.index]=outcome(p,pending.rolled,die.total,false,false,false,q.mode,by);
+  await msg.update({["flags."+scope+"."+key+".results"]:p.results});
+  return true;
+}
+async function calculate(p,modes=[]) {
   const {src,targets,effect}=await context(p);
   const save=p.save??specs[p.id][3];
   if (save!==specs[p.id][3]) fail("Ошибка характеристики спаса.");
@@ -335,20 +356,22 @@ async function calculate(p) {
   for (const t of targets) {
     const a=t.actor, skip=!p.repeat && immune(p.id,a);
     const autoFail=save==="dex" && ["paralyzed","stunned","unconscious","petrified"].some(s=>a.statuses.has(s));
-    let total=null;
+    let total=null, mode=null;
     const deaf=p.id==="whisper" && a.statuses.has("deafened");
     if (save && !skip && !autoFail && !deaf && !(p.id==="poly" && p.willing)) {
-      const r=await a.rollSavingThrow({ability:save,target:p.dc},{configure:true},{create:false});
-      total=(Array.isArray(r)?r[0]:r)?.total;
-      if (!Number.isFinite(total)) return false;
+      const index=p.results.length;
+      mode=Object.hasOwn(saves.labels,modes[index])?modes[index]:"normal";
+      const user=saves.owner(a);
+      if (user) {
+        const waiting={index,user:user.id,token:t.uuid,actor:a.uuid,ability:save,dc:p.dc,mode,rolled};
+        p.results.push({apply:false,waiting,text:"Ждём · "+user.name+" · "+saves.labels[mode]});
+        continue;
+      }
+      const die=await saves.roll(a,save,p.dc,mode);
+      if (!die) return false;
+      total=die.total;
     }
-    const pass=deaf || (total!==null && total>=p.dc);
-    const value=rolled!==null?Math.max(0,Math.floor(rolled/(pass?2:1))):null;
-    const apply=p.repeat?pass:!skip && (!pass || rolled!==null);
-    const outcome=autoFail?"автопровал":skip?"иммунитет":deaf?"глухота · успех":total===null?"":total+(pass?" · успех":" · провал");
-    const result=p.repeat?(pass?"снять":"оставить"):rolled!==null?value+" · "+({word:"лечение",pulse:"лечение",bonus:"некротический",whisper:"психический",hands:"огонь"})[p.id]:
-      apply?"наложить":"без эффекта";
-    p.results.push({apply,value,pass,text:[outcome,result].filter(Boolean).join(" · ")});
+    p.results.push(outcome(p,rolled,total,skip,autoFail,deaf,mode));
   }
   return true;
 }
@@ -362,7 +385,18 @@ Hooks.on("renderChatMessageHTML",(msg,html)=>{
   const ready=!!p.results && msg.author?.isGM;
   const panel=document.createElement("div");
   box.append(panel);
-  const checks=[];
+  const checks=[], modes=[];
+  if (!ready && !status(msg) && specs[p.id][3]) for (const t of p.targets) {
+    const row=document.createElement("label"), select=document.createElement("select");
+    for (const [value,text] of Object.entries(saves.labels)) {
+      const option=document.createElement("option");
+      option.value=value; option.textContent=text; select.append(option);
+    }
+    select.value="normal";
+    modes.push(select);
+    row.append(t.name+" · ",select);
+    panel.append(row,document.createElement("br"));
+  }
   if (ready) for (const [i,r] of p.results.entries()) {
     const row=document.createElement("label");
     const cb=document.createElement("input");
@@ -388,6 +422,14 @@ Hooks.on("renderChatMessageHTML",(msg,html)=>{
     };
     panel.append(b);
   }
+  if (ready && p.results.some(r=>r.waiting)) {
+    panel.append("Применение доступно после всех ответов.");
+    button("Отклонить",async()=>{
+      await msg.setFlag(scope,"spellState","Отклонено");
+      await saves.cancel(msg);
+    });
+    return;
+  }
   button(ready?"Подтвердить применение":p.id==="poly"?"Согласие или спасбросок":specs[p.id][3]?"Бросить":"Проверить цели",async()=>{
     if (!ready) {
       if (p.revert || p.results) fail("Недопустимый запрос.");
@@ -400,12 +442,16 @@ Hooks.on("renderChatMessageHTML",(msg,html)=>{
       copy.source=source.name;
       for (const t of copy.targets) t.name=(await resolve(t.uuid))?.name;
       if (!["pulse","bonus","transfer"].includes(copy.id)) copy.anchor=null;
-      if (!await calculate(copy) || !gm() || status(msg)) return;
+      if (!await calculate(copy,modes.map(s=>s.value)) || !gm() || status(msg)) return;
       await msg.setFlag(scope,"spellState","Подготовка результата · повтор заблокирован");
       if (!gm()) fail("Активный ГМ сменился.");
       const result=await send(copy);
       if (!result) fail("Карточка результата не создана. Повторите макрос.");
       await msg.setFlag(scope,"spellState","Результаты в отдельной карточке");
+      for (const r of copy.results) if (r.waiting) {
+        const {rolled,...q}=r.waiting;
+        await saves.ask(result,q,specs[copy.id][0],copy.targets[q.index].name);
+      }
       return;
     }
     const selected=checks.map((c,i)=>c.checked && p.results[i].apply);
@@ -416,6 +462,7 @@ Hooks.on("renderChatMessageHTML",(msg,html)=>{
 });
 async function confirmSpell(msg,p,selected) {
   if (!gm() || !msg.author?.isGM || status(msg)) return;
+  if (p.results?.some(r=>r.waiting)) fail("Дождитесь всех спасбросков.");
   if (p.id==="bonus" && !globalThis.MidiQOL?.DamageOnlyWorkflow) fail("Включите MIDI для Сглаза.");
   const ctx=p.revert?null:await context(p);
   if (ctx && p.id==="poly" && selected[0]) {
@@ -658,8 +705,9 @@ Hooks.on("updateCombat",(c,changes)=>{
 Hooks.on("deleteCombat",c=>turns.delete(c.id));
 Hooks.on("updateWorldTime",()=>single("sweep",sweep));
 GMHub.register({
-  name:"spellCards",local:{cast,slowArea,itemCast,itemCost,payItem,turn,slot,choose,auraSlots,save,draft,post,hexOn,bonus,meta,abilities},
+  name:"spellCards",local:{saves,cast,slowArea,itemCast,itemCost,payItem,turn,slot,choose,auraSlots,save,draft,post,hexOn,bonus,meta,abilities},
   onReady:()=>{
+    saves.recover();
     for (const c of game.combats) remember(c);
     if (game.user.isGM) {
       single("sweep",sweep);

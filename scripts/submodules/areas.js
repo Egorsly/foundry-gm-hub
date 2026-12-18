@@ -1,5 +1,5 @@
 // ══════════════════════════════════════════════════════════
-//  GM Hub — подмодуль "areas"  v1.9.1
+//  GM Hub — подмодуль "areas"  v1.9.2
 //  Слежение за токенами внутри шаблонов заклинаний, пока шаблон живёт.
 //
 //  Движок общий, заклинания — декларативные определения (см. DEFS).
@@ -145,7 +145,7 @@ const DEFS = [
   }
 ];
 
-const VERSION = "1.9.1";
+const VERSION = "1.9.2";
 const F    = "area";
 const INIT = "areaInit";
 const SAVEQ = "areaSave";     // флаг карточки «брось спасбросок»
@@ -755,7 +755,14 @@ async function applyDamageFromCard(msg) {
 
 // Клик по кнопке режима: бросаем спасбросок и показываем результат в той
 // же карточке — вместе с кнопкой «Нанести урон».
-async function resolveSaveCard(msg, mode) {
+async function acceptSave(msg,q,die) {
+  const d=msg.flags?.world?.[SAVEQ];
+  if (!d || d.done || d.tokenUuid!==q.token || d.save!==q.ability || d.dc!==q.dc ||
+      d.waiting?.user!==q.user || d.waiting?.mode!==q.mode) return false;
+  return resolveSaveCard(msg,q.mode,die);
+}
+async function resolveSaveCard(msg, mode, answered=null) {
+  if (!game.user.isGM || game.users.activeGM?.id!==game.user.id || !msg.author?.isGM) return;
   const d = msg.flags?.world?.[SAVEQ];
   if (!d || d.done) return;
   if (resolving.has(msg.id)) return;
@@ -769,7 +776,22 @@ async function resolveSaveCard(msg, mode) {
       return;
     }
 
-    const saveRoll = await rollSave(actor, d.save, d.dc, mode);
+    const saves=GMHub.lib("spellCards").saves;
+    const owner=saves.owner(actor);
+    if (!answered && owner && !d.waiting) {
+      const q={kind:"area",user:owner.id,actor:actor.uuid,token:d.tokenUuid,mode,ability:d.save,dc:d.dc};
+      await msg.setFlag("world",SAVEQ+".waiting",q);
+      try {
+        if (!await saves.ask(msg,q,"Спасбросок в области",tokDoc.name)) throw Error("Нет карточки спаса.");
+      } catch (error) {
+        await msg.unsetFlag("world",SAVEQ+".waiting");
+        throw error;
+      }
+      return;
+    }
+    if (!answered && d.waiting) return;
+    const saveRoll = answered ?? await saves.roll(actor,d.save,d.dc,mode);
+    if (!saveRoll) return;
     const ok = saveRoll.total >= d.dc;
     const half = (d.onSave ?? "none") === "half";
     let dmgRoll = null;
@@ -796,7 +818,7 @@ async function resolveSaveCard(msg, mode) {
         : "") + `</div>`;
 
     const rolls = dmgRoll ? [saveRoll, dmgRoll] : [saveRoll];
-    await safe("результат спасброска", msg.update({
+    await msg.update({
       content: box(d.color ?? "#555", resultHtml + (dmgRoll ? dmgButton(dmgRoll.total, d.type) : "")),
       rolls,
       flags: { dnd5e: dmgRoll ? { roll: { type: "damage" } } : {} },
@@ -804,9 +826,10 @@ async function resolveSaveCard(msg, mode) {
       [`flags.world.${SAVEQ}.mode`]: mode,
       [`flags.world.${SAVEQ}.applied`]: false,
       [`flags.world.${SAVEQ}.damageTotal`]: dmgRoll?.total ?? 0
-    }));
+    });
 
     log(`спасбросок ${tokDoc.name}: ${saveRoll.total} (${MODE_LABEL[mode]}) vs ${d.dc} → ${ok ? "успех" : "провал"}${dmgRoll ? `, урон ${dmgRoll.total}` : ""}`);
+    return true;
   } catch (e) {
     err("бросок по кнопке упал:", e);
   } finally {
@@ -868,11 +891,19 @@ function registerHooks() {
       const root = html?.[0] ?? html;
       if (!root?.querySelectorAll) return;
 
-      if (!d.done) for (const btn of root.querySelectorAll("button.area-save-btn")) {
+      if (!d.done && d.waiting) {
+        for (const btn of root.querySelectorAll("button.area-save-btn")) btn.disabled=true;
+        const info=document.createElement("div");
+        info.textContent="Ждём спасбросок · "+(game.users.get(d.waiting.user)?.name??"игрок");
+        (root.querySelector(".message-content")??root).append(info);
+      }
+      if (!d.done && !d.waiting) for (const btn of root.querySelectorAll("button.area-save-btn")) {
         btn.addEventListener("click", async (ev) => {
           ev.preventDefault();
           for (const b of root.querySelectorAll("button.area-save-btn")) b.disabled = true;
           await resolveSaveCard(msg, ev.currentTarget.dataset.mode ?? "normal");
+          if (!msg.flags.world[SAVEQ].done && !msg.flags.world[SAVEQ].waiting)
+            for (const b of root.querySelectorAll("button.area-save-btn")) b.disabled=false;
         });
       }
 
@@ -1125,6 +1156,7 @@ GMHub.register({
     }
   },
   local: {
+    acceptSave,
     register: (def) => { if (!def?.id) return false; registry.set(def.id, def); log("определение добавлено:", def.id); return true; },
     version: () => VERSION,
     defs: () => [...registry.keys()],
