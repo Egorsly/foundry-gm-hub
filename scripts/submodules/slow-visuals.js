@@ -18,7 +18,7 @@ function affected(token) {
   });
 }
 
-function clockBadge() {
+function clockBadge(img) {
   const g=new PIXI.Graphics();
   g.eventMode="none";
   g.zIndex=10000;
@@ -40,6 +40,19 @@ function clockBadge() {
   if (!modern) g.lineStyle(0);
   disk(2.5,0xffdb76);
   canvas.stage.addChild(g);
+  if (img && img!=="modules/gm-hub/icons/slow.svg") {
+    // Пока загружается изображение, виден резервный циферблат.
+    Promise.resolve().then(()=>foundry.canvas.loadTexture(img)).then(texture=>{
+      if (!texture || g.destroyed) return;
+      const icon=new PIXI.Sprite(texture);
+      icon.anchor.set(0.5);
+      icon.width=icon.height=32;
+      g.addChild(icon);
+      g.clear();
+      if (modern) g.rect(-17,-17,34,34).fill(0x211432).stroke({color:0xf4deff,width:2});
+      else g.lineStyle(2,0xf4deff).beginFill(0x211432).drawRect(-17,-17,34,34).endFill();
+    }).catch(error=>console.warn("gm-hub/slow | значок предмета",error));
+  }
   return g;
 }
 
@@ -56,7 +69,7 @@ export function installSlowVisuals(animate) {
   }
   function remove(token) {
     const badge=marks.get(token)?.badge;
-    if (badge && !badge.destroyed) badge.destroy();
+    if (badge && !badge.destroyed) badge.destroy({children:true});
     marks.delete(token);
   }
   function sync() {
@@ -68,7 +81,7 @@ export function installSlowVisuals(animate) {
       live.add(token);
       if (marks.get(token)?.id!==effect.id) {
         remove(token);
-        marks.set(token,{id:effect.id,badge:clockBadge(),next:now+PERIOD});
+        marks.set(token,{id:effect.id,badge:clockBadge(effect.img),next:now+PERIOD});
       }
       position(token);
       const mark=marks.get(token);

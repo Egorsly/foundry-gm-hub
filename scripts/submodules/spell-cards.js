@@ -1,8 +1,8 @@
-import { installSlowVisuals } from "./slow-visuals.js?v=2.9.2";
-import { createSaveRequests } from "./save-requests.js?v=2.9.2";
-// GM Hub 2.9.2 · PHB 2014 · запрос игрока → расчёт ГМа → отдельное подтверждение.
+import { installSlowVisuals } from "./slow-visuals.js?v=2.9.3";
+import { createSaveRequests } from "./save-requests.js?v=2.9.3";
+// GM Hub 2.9.3 · PHB 2014 · запрос игрока → расчёт ГМа → отдельное подтверждение.
 import GMHub from "../core.js";
-import { animate, loopName } from "./spell-fx.js?v=2.9.2";
+import { animate, loopName } from "./spell-fx.js?v=2.9.3";
 
 const scope = "gm-hub", key = "spellCard";
 const kit = () => GMHub.lib("kit"), durations = () => GMHub.lib("durations");
@@ -501,11 +501,14 @@ async function confirmSpell(msg,p,selected) {
         throw error;
       }
     } else await payItem(p,src,cost);
+    // Область показываем один раз даже при успешных спасах всех целей.
+    const square=p.id==="slow" && p.slowCenter;
+    if (square && gm()) animate(p,src,src,{},anchor);
     for (const [i,t] of targets.entries()) {
       if (!selected[i]) continue;
       if (!gm()) fail("Активный ГМ сменился.");
       await applyOne(p,src,t,p.results[i],anchor,ctx.beast);
-      animate(p,src,t,p.results[i],anchor);
+      if (!square) animate(p,src,t,p.results[i],anchor);
     }
 
   }
@@ -594,9 +597,11 @@ async function applyOne(p,src,t,r,anchor,beast) {
     const scale=p.fx?.[0]?.repeatScale;
     if (Number.isFinite(scale)) spell.repeatScale=Math.min(4,Math.max(0.1,scale));
   }
+  // Берём картинку с предмета заклинателя на стороне ГМа.
+  const itemImg=src.actor.items?.get(p.itemId)?.img;
   const data=durations().link({
     name:specs[id][0]+(id==="hex"?" · "+abilities[p.ability]:""),origin:anchor.uuid,
-    img:({hold:"icons/svg/paralysis.svg",invisible:"icons/svg/invisible.svg",slow:"modules/gm-hub/icons/slow.svg"})[id]??"icons/svg/aura.svg",
+    img:itemImg || (({hold:"icons/svg/paralysis.svg",invisible:"icons/svg/invisible.svg",slow:"modules/gm-hub/icons/slow.svg"})[id]??"icons/svg/aura.svg"),
     statuses:id==="hold"?["paralyzed"]:id==="invisible" && !lit?["invisible"]:[],
     system:{changes:changes(id,p)},flags:{[scope]:{spell}}
   },opts);

@@ -30,7 +30,8 @@ async function auraField(target,files,loop,anchor,layer,clamp) {
 }
 export function animate(p,src,t,result,anchor) {
   const aura=p.id==="aura" || p.id==="pulse";
-  if (!globalThis.Sequence || !t.object || !Array.isArray(p.fx)) {
+  const square=p.id==="slow" && p.slowCenter;
+  if (!globalThis.Sequence || (!square && !t.object) || !Array.isArray(p.fx)) {
     if (aura) console.warn("gm-hub/spell-fx | aura · нет анимации",{
       sequence:!!globalThis.Sequence,token:!!t.object,layers:p.fx?.length});
     return;
@@ -38,7 +39,7 @@ export function animate(p,src,t,result,anchor) {
   const clamp=(n,min,max,base)=>Number.isFinite(n)?Math.min(max,Math.max(min,n)):base;
   const target=t.object, caster=src.object, w=t.width||1;
   const loop=anchor && loopName(t,anchor);
-  for (const layer of p.fx.slice(0,14)) {
+  for (const layer of p.fx.slice(0,square?1:14)) {
     try {
       if (!layer || (layer.failOnly && result.pass)) continue;
       if (layer.loop && (!loop || !["protect","hold","hex","transfer","fire","aura"].includes(p.id))) continue;
@@ -57,7 +58,11 @@ export function animate(p,src,t,result,anchor) {
       }
       const s=new Sequence();
       const f=s.effect();
-      if (layer.glow) {
+      if (square) {
+        if (!file) continue;
+        const diameter=40*canvas.grid.size/(canvas.scene.grid.distance||5);
+        f.file(file).atLocation({x:square.x,y:square.y}).size(diameter*clamp(layer.scale,0.1,4,1));
+      } else if (layer.glow) {
         f.from(target).attachTo(target).filter("Glow",{color:clamp(layer.glow,0,0xffffff,0xd3eb6a),distance:20})
           .filter("ColorMatrix",{brightness:1.5}).tint(clamp(layer.glow,0,0xffffff,0xd3eb6a));
       } else {
@@ -68,7 +73,7 @@ export function animate(p,src,t,result,anchor) {
           local:false,offset:{x:offset.x*canvas.grid.size,y:offset.y*canvas.grid.size}});
         else f.atLocation(target,{offset,gridUnits:true});
       }
-      if (!layer.beam) {
+      if (!square && !layer.beam) {
         if (layer.absolute) f.scale(clamp(layer.absolute,0.05,2,0.25)*w);
         else f.scaleToObject(clamp(layer.scale,0.1,4,1.5));
       }
