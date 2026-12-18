@@ -1,5 +1,5 @@
 // ══════════════════════════════════════════════════════════
-//  GM Hub — подмодуль "cards"  v1.3.0
+//  GM Hub — подмодуль "cards"  v1.3.1
 //
 //  Карточка в чате «бросок уже сделан — ГМ применяет кнопкой».
 //  Макрос кладёт в сообщение флаг flags["gm-hub"].card с готовыми
@@ -43,7 +43,7 @@
 
 import GMHub from "../core.js";
 
-const VERSION = "1.3.0";
+const VERSION = "1.3.1";
 const SCOPE = "gm-hub", KEY = "card";
 const LOG  = (...a) => console.log("gm-hub/cards |", ...a);
 const WARN = (...a) => console.warn("gm-hub/cards |", ...a);
@@ -257,9 +257,21 @@ async function apply(messageId, root = null) {
       }
     }
     // ── урон и общие эффекты ──
-    if (!checked.size) { ui.notifications.info("Нет отмеченных целей."); return false; }
+    const use=blast && card.itemUse ? {id:"blast",itemId:card.itemUse.itemId,turn:card.itemUse.turn} : null;
+    const allMissed=use && card.targets.every(t=>!t.damage?.length);
+    if (!checked.size && !allMissed) { ui.notifications.info("Нет отмеченных целей."); return false; }
     if (game.users.activeGM?.id !== game.user.id) return false;
+    if (use) {
+      if (!srcTokenDoc?.actor || srcTokenDoc.actor.uuid!==card.sourceActorUuid ||
+          !msg.author || !srcTokenDoc.actor.testUserPermission(msg.author,"OWNER"))
+        throw new Error("Проверьте заклинателя Разряда и права автора.");
+      spells.itemCost(use,srcTokenDoc);
+    }
     await msg.update({"flags.gm-hub.startedApply":{gm:game.user.id,at:Date.now()}});
+    if (use) {
+      await spells.payItem(use,srcTokenDoc);
+      if (allMissed) report.push("Все лучи прошли мимо");
+    }
     const step=stepJournal(msg);
     for (const t of card.targets ?? []) {
       if (!checked.has(t.key)) continue;
