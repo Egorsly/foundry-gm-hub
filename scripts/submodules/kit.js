@@ -1,5 +1,5 @@
 // ══════════════════════════════════════════════════════════
-//  GM Hub — подмодуль "kit"  v1.1.0
+//  GM Hub — подмодуль "kit"  v1.1.1
 //
 //  Общие функции макросов, которые раньше копировались из файла в файл
 //  (pickFile ×9, resolveHit ×4, waitForSaveOutcome ×3, …). Правка здесь
@@ -28,7 +28,7 @@
 
 import GMHub from "../core.js";
 
-const VERSION = "1.1.0";
+const VERSION = "1.1.1";
 const LOG  = (...a) => console.log("gm-hub/kit |", ...a);
 const WARN = (...a) => console.warn("gm-hub/kit |", ...a);
 
@@ -454,7 +454,7 @@ local: {
 });
 
 // Выбор точки без создания временного документа сцены.
-function pickScenePoint(radiusFeet = 0) {
+function pickScenePoint(radiusFeet = 0, options = {}) {
   if (!canvas.ready) return Promise.resolve(null);
   const stage = canvas.stage;
   const preview = new PIXI.Graphics();
@@ -473,27 +473,39 @@ function pickScenePoint(radiusFeet = 0) {
       preview.destroy();
       resolve(point);
     };
-    const move = event => {
-      const p = event.getLocalPosition(stage);
+    const place = raw => {
+      const p = options.snap ? options.snap(raw) : raw;
       preview.position.set(p.x, p.y);
+      const valid = !options.allowed || options.allowed(p);
+      if (options.draw) options.draw(preview, radius, valid);
+      return valid ? { x:p.x, y:p.y } : null;
+    };
+    const move = event => {
+      try { place(event.getLocalPosition(stage)); }
+      catch (error) { console.error("gm-hub/kit | прицел",error); finish(null); }
     };
     const click = event => {
       if (event.button === 2) return finish(null);
       if (event.button !== 0) return;
-      const { x, y } = event.getLocalPosition(stage);
-      finish({ x, y });
+      try {
+        const raw = event.getLocalPosition(stage);
+        const point = options.draw ? place(raw) : {x:raw.x,y:raw.y};
+        if (point) finish(point);
+        else ui.notifications.warn(options.warning ?? "Выберите другую точку.");
+      } catch (error) { console.error("gm-hub/kit | прицел",error); finish(null); }
     };
     const key = event => { if (event.key === "Escape") finish(null); };
     const timer = setTimeout(() => finish(null), 60000);
     const tearDown = Hooks.on("canvasTearDown", () => finish(null));
     try {
       preview.eventMode = "none";
-      if (preview.circle && preview.stroke) preview.circle(0, 0, radius).stroke({ width: 3, color: 0xbb77ff });
+      if (options.draw) place(options.initial ?? canvas.mousePosition);
+      else if (preview.circle && preview.stroke) preview.circle(0, 0, radius).stroke({ width: 3, color: 0xbb77ff });
       else preview.lineStyle(3, 0xbb77ff).drawCircle(0, 0, radius);
       stage.on("pointermove", move);
       stage.on("pointerdown", click);
       window.addEventListener("keydown", key);
-      ui.notifications.info("ЛКМ — выбрать точку, Esc — отменить");
+      ui.notifications.info(options.hint ?? "ЛКМ — выбрать точку, Esc — отменить");
     } catch (error) {
       console.error("gm-hub/kit | прицел", error);
       finish(null);

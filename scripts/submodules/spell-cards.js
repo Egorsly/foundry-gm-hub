@@ -1,6 +1,6 @@
-// GM Hub 2.7.1 · PHB 2014 · запрос игрока → расчёт ГМа → отдельное подтверждение.
+// GM Hub 2.8.0 · PHB 2014 · запрос игрока → расчёт ГМа → отдельное подтверждение.
 import GMHub from "../core.js";
-import { animate, loopName } from "./spell-fx.js?v=2.7.1";
+import { animate, loopName } from "./spell-fx.js?v=2.8.0";
 
 const scope = "gm-hub", key = "spellCard";
 const kit = () => GMHub.lib("kit"), durations = () => GMHub.lib("durations");
@@ -198,6 +198,20 @@ async function payItem(p,src,cost=itemCost(p,src)) {
     await a.update({["system.spells."+key+".value"]:pool.value-1});
   }
 }
+// Замедление. Центр, размеры и дальность рассчитываются по сетке сцены ГМа и игрока.
+function slowArea(src,point) {
+  const {size,distance}=src.parent.grid;
+  if (!(size>0 && distance>0) || !Number.isFinite(point?.x) || !Number.isFinite(point?.y))
+    fail("Проверьте сетку и положение шаблона Замедления.");
+  const radius=20*size/distance;
+  const delta=t=>Math.max(Math.abs(t.x+t.width*size/2-point.x),Math.abs(t.y+t.height*size/2-point.y));
+  return {radius,valid:delta(src)<=6*radius,contains:t=>t.parent===src.parent && delta(t)<=radius};
+}
+function checkSlow(src,targets,point) {
+  const area=slowArea(src,point);
+  if (!area.valid) fail("Центр Замедления дальше 120 фт. Разместите шаблон заново.");
+  if (targets.some(t=>!area.contains(t))) fail("Цель вне шаблона Замедления. Повторите выбор.");
+}
 async function itemCast(ctx,prepare) {
   const item=ctx.item??ctx.workflow?.item;
   const pass=ctx.args0?.macroPass??ctx.workflow?.macroPass;
@@ -210,7 +224,7 @@ async function itemCast(ctx,prepare) {
     if (item && (!item.id || item.actor?.uuid!==src.actor.uuid || item.type!=="spell"))
       fail("Запустите заклинание из листа своего персонажа.");
     const targets=item && game.user.targets?Array.from(game.user.targets,t=>t.document??t):state.targets;
-    async function begin(id,anchor=null) {
+    async function begin(id,anchor=null,area=null) {
       const [name,base]=specs[id];
       let level=anchor?meta(anchor).level:base, pool;
       if (!anchor && item) {
@@ -224,7 +238,12 @@ async function itemCast(ctx,prepare) {
         level=await slot(name,base);
         if (!level) return null;
       }
-      const p=draft(id,src,targets,level,{anchor});
+      const chosen=id==="slow" && area ? area.targets : targets;
+      const p=draft(id,src,chosen,level,{anchor});
+      if (id==="slow" && area) {
+        p.slowCenter={x:area.point.x,y:area.point.y};
+        checkSlow(src,chosen,p.slowCenter);
+      }
       if (item) {
         p.itemId=item.id;
         if (pool) p.slotKey=pool.key;
@@ -252,6 +271,7 @@ async function context(p) {
     return {src,targets,effect};
   }
   validate(p.id,src,targets,p.level);
+  if (p.id==="slow" && p.slowCenter) checkSlow(src,targets,p.slowCenter);
   itemCost(p,src);
   const anchor=p.anchor && await resolve(p.anchor);
   if (["pulse","transfer","bonus"].includes(p.id)) {
@@ -638,7 +658,7 @@ Hooks.on("updateCombat",(c,changes)=>{
 Hooks.on("deleteCombat",c=>turns.delete(c.id));
 Hooks.on("updateWorldTime",()=>single("sweep",sweep));
 GMHub.register({
-  name:"spellCards",local:{cast,itemCast,itemCost,payItem,turn,slot,choose,auraSlots,save,draft,post,hexOn,bonus,meta,abilities},
+  name:"spellCards",local:{cast,slowArea,itemCast,itemCost,payItem,turn,slot,choose,auraSlots,save,draft,post,hexOn,bonus,meta,abilities},
   onReady:()=>{
     for (const c of game.combats) remember(c);
     if (game.user.isGM) {
