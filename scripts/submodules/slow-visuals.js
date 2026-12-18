@@ -1,10 +1,10 @@
 // Локальная отметка ГМа. Состояние берём с цели, таймеров на отдельных акторов нет.
 const PERIOD = 8000;
 const meta = e => e?.flags?.["gm-hub"]?.spell;
-const clock = {id:"slow",fx:[{
+const clock = {
   files:["blfx.spell.cast.slow1.clock1.color1","jb2a.particles.swirl.purple.01.01"],
   follow:true, scale:1.55, ms:2100, opacity:0.85, fadeIn:200, fadeOut:550
-}]};
+};
 
 function affected(token) {
   return token.actor?.effects?.find(effect=>{
@@ -75,7 +75,8 @@ export function installSlowVisuals(animate) {
       if (now<mark.next || game.paused || game.users.activeGM?.id!==game.user.id) continue;
       mark.next=now+PERIOD;
       // Один сетевой показ для всех зрителей сцены. Привязка следует за токеном.
-      animate(clock,token.document,token.document,{},null);
+      const scale=meta(effect).repeatScale ?? clock.scale; // Для уже наложенных эффектов оставляем прежний размер.
+      animate({id:"slow",fx:[{...clock,scale}]},token.document,token.document,{},null);
     }
     for (const token of marks.keys()) if (!live.has(token)) remove(token);
   }
