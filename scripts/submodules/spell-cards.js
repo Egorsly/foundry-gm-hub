@@ -1,6 +1,6 @@
-// GM Hub 2.7.0 · PHB 2014 · запрос игрока → расчёт ГМа → отдельное подтверждение.
+// GM Hub 2.7.1 · PHB 2014 · запрос игрока → расчёт ГМа → отдельное подтверждение.
 import GMHub from "../core.js";
-import { animate, loopName } from "./spell-fx.js?v=2.7.0";
+import { animate, loopName } from "./spell-fx.js?v=2.7.1";
 
 const scope = "gm-hub", key = "spellCard";
 const kit = () => GMHub.lib("kit"), durations = () => GMHub.lib("durations");
@@ -154,6 +154,16 @@ function spellSlots(actor,min) {
 }
 const auraSlots=actor=>spellSlots(actor,3);
 const bonusActions=new Set(["pulse","word","hex","transfer"]);
+// В dnd5e 6.1 концентрацию создаёт активность принадлежащего актору заклинания.
+function concentrationActivity(actor,item) {
+  const activities=Array.from(item.system.activities?.values?.()??[]);
+  const eligible=activities.filter(a=>a.duration?.concentration);
+  const activity=eligible.find(a=>a.type==="utility")??eligible[0];
+  if (!activity) fail("Включите концентрацию в заклинании и проверьте длительность его активности.");
+  if (!actor.beginConcentrating || !actor.endConcentration)
+    fail("Недоступна штатная концентрация dnd5e. Проверьте версию системы.");
+  return activity;
+}
 function itemCost(p,src) {
   if (p.repeat || p.revert) return null;
   const itemId=p.itemId??(["aura","pulse"].includes(p.id)?p.auraItem:null);
@@ -172,10 +182,9 @@ function itemCost(p,src) {
   if (p.id==="aura" && active(actor,"aura")) fail("Аура уже действует. Повторите запуск для лечения.");
   const slot=spellSlots(actor,base).find(s=>s.key===(p.slotKey??p.auraSlot) && s.level===p.level);
   if (!slot) fail("Выбранная ячейка недоступна. Повторите запуск.");
-  return {kind,slot};
+  return {kind,slot,activity:duration(p)?concentrationActivity(actor,item):null};
 }
-async function payItem(p,src) {
-  const cost=itemCost(p,src);
+async function payItem(p,src,cost=itemCost(p,src)) {
   if (!cost) return;
   const a=src.actor, hud=game.modules?.get("bg3-hud")?.api?.economy;
   if (hud?.payCost && p.turn) {
@@ -411,11 +420,19 @@ async function confirmSpell(msg,p,selected) {
   } else {
     const {src,targets}=ctx;
     let anchor=ctx.anchor;
-    await payItem(p,src);
+    const cost=itemCost(p,src);
     if (duration(p)) {
-      if (selected.some(Boolean)) anchor=await concentrate(p,src,targets);
-      else for (const e of src.actor.effects.filter(e=>e.statuses.has("concentrating") || meta(e)?.anchor)) await e.delete();
-    }
+      const previous=src.actor.effects.filter(e=>e.statuses.has("concentrating") || meta(e)?.anchor);
+      // Сначала проверяем, разрешила ли система создание. При отмене сохраняем прежний эффект и ячейку.
+      anchor=selected.some(Boolean)?await concentrate(p,src,targets,cost?.activity):null;
+      try {
+        for (const e of previous) await endConcentration(e);
+        await payItem(p,src,cost);
+      } catch (error) {
+        if (anchor) await endConcentration(anchor);
+        throw error;
+      }
+    } else await payItem(p,src,cost);
     for (const [i,t] of targets.entries()) {
       if (!selected[i]) continue;
       if (!gm()) fail("Активный ГМ сменился.");
@@ -426,10 +443,36 @@ async function confirmSpell(msg,p,selected) {
   }
   await msg.setFlag(scope,"spellState",selected.some(Boolean)?"Подтверждено · "+p.targets.filter((_,i)=>selected[i]).map(t=>t.name).join(", "):"Без эффекта");
 }
-async function concentrate(p,src,targets) {
+async function endConcentration(effect) {
+  const a=effect.parent;
+  if (!a.effects.get(effect.id)) return;
+  if (a.concentration?.effects?.has(effect) && a.endConcentration) {
+    await a.endConcentration(effect);
+    if (a.effects.get(effect.id)) fail("Система не разрешила завершить концентрацию.");
+  } else await effect.delete();
+}
+async function concentrate(p,src,targets,activity) {
   const a=src.actor;
-  for (const e of a.effects.filter(e=>e.statuses.has("concentrating") || meta(e)?.anchor)) await e.delete();
   const spell={started:game.time.worldTime,seconds:duration(p),anchor:p.id,src:p.src,level:p.level,ability:p.ability,target:targets[0].uuid};
+  if (activity) {
+    const hours=spell.seconds>=3600;
+    const effect=await a.beginConcentrating(activity,{
+      "flags.dnd5e.scaling":p.level-specs[p.id][1],
+      flags:{[scope]:{spell}},
+      duration:{value:spell.seconds/(hours?3600:60),units:hours?"hours":"minutes"}
+    });
+    if (!effect) fail("dnd5e отменил концентрацию. Ячейка не списана.");
+    try {
+      const update=p.id==="aura"?durations().link({name:effect.name},{anims:[loopName(src,effect)]}):{};
+      if (p.level!==specs[p.id][1]) update["flags.dnd5e.spellLevel"]=p.level;
+      if (Object.keys(update).length) await effect.update(update);
+      return effect;
+    } catch (error) {
+      await endConcentration(effect);
+      throw error;
+    }
+  }
+  // Старый запуск с панели без предмета не имеет Activity.
   const [e]=await a.createEmbeddedDocuments("ActiveEffect",[{
     name:"Концентрация · "+specs[p.id][0],statuses:["concentrating"],
     img:"icons/svg/aura.svg",duration:{seconds:duration(p),startTime:game.time.worldTime},
@@ -531,10 +574,10 @@ async function restore(p) {
   await original.unsetFlag(scope,"poly");
   if (p.overflow>0) await original.actor.applyDamage(p.overflow);
   const e=await resolve(f.link);
-  if (meta(e)?.anchor==="poly") await e.delete();
+  if (meta(e)?.anchor==="poly") await endConcentration(e);
   if (f.src===t.uuid) {
     const old=active(original.actor,"poly");
-    if (old) await old.delete();
+    if (old) await endConcentration(old);
   }
 }
 async function checkForm(t,amount=0) {
@@ -572,7 +615,7 @@ async function sweep() {
   if (!gm()) return;
   for (const a of actors()) for (const e of a.effects) {
     if (!meta(e)?.anchor) continue;
-    if (game.time.worldTime-meta(e).started>=meta(e).seconds) await e.delete();
+    if (game.time.worldTime-meta(e).started>=meta(e).seconds) await endConcentration(e);
   }
   for (const scene of game.scenes) for (const t of scene.tokens)
     if (t.getFlag(scope,"poly")) await checkForm(t);
