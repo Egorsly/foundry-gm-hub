@@ -31,7 +31,8 @@ async function auraField(target,files,loop,anchor,layer,clamp) {
 export function animate(p,src,t,result,anchor) {
   const aura=p.id==="aura" || p.id==="pulse";
   const square=p.id==="slow" && p.slowCenter;
-  if (!globalThis.Sequence || (!square && !t.object) || !Array.isArray(p.fx)) {
+  const area=p.fx?.[0]?.area;
+  if (!globalThis.Sequence || (!square && !area && !t.object) || !Array.isArray(p.fx)) {
     if (aura) console.warn("gm-hub/spell-fx | aura · нет анимации",{
       sequence:!!globalThis.Sequence,token:!!t.object,layers:p.fx?.length});
     return;
@@ -39,7 +40,7 @@ export function animate(p,src,t,result,anchor) {
   const clamp=(n,min,max,base)=>Number.isFinite(n)?Math.min(max,Math.max(min,n)):base;
   const target=t.object, caster=src.object, w=t.width||1;
   const loop=anchor && loopName(t,anchor);
-  for (const layer of p.fx.slice(0,square?1:14)) {
+  for (const layer of p.fx.slice(0,(square || area)?1:14)) {
     try {
       if (!layer || (layer.failOnly && result.pass)) continue;
       if (layer.loop && (!loop || !["protect","hold","hex","transfer","fire","aura"].includes(p.id))) continue;
@@ -62,6 +63,14 @@ export function animate(p,src,t,result,anchor) {
         if (!file) continue;
         const diameter=p.rules.slow.side*canvas.grid.size/(canvas.scene.grid.distance||5);
         f.file(file).atLocation({x:square.x,y:square.y}).size(diameter*clamp(layer.scale,0.1,4,1));
+      } else if (area) {
+        const {x,y,endX,endY,width}=area;
+        if (!file || layer.loop || ![x,y,endX,endY,width].every(Number.isFinite)) continue;
+        const length=Math.hypot(endX-x,endY-y);
+        const limit=canvas.grid.size*100;
+        if (length<=0 || length>limit || width<=0 || width>limit) continue;
+        f.file(file).atLocation({x,y}).anchor({x:0,y:0.5})
+          .rotateTowards({x:endX,y:endY}).size({width:length,height:width});
       } else if (layer.glow) {
         f.from(target).attachTo(target).filter("Glow",{color:clamp(layer.glow,0,0xffffff,0xffffff),distance:clamp(layer.glowDistance,1,100,1)})
           .filter("ColorMatrix",{brightness:clamp(layer.brightness,0,5,1)}).tint(clamp(layer.glow,0,0xffffff,0xffffff));
@@ -73,7 +82,7 @@ export function animate(p,src,t,result,anchor) {
           local:false,offset:{x:offset.x*canvas.grid.size,y:offset.y*canvas.grid.size}});
         else f.atLocation(target,{offset,gridUnits:true});
       }
-      if (!square && !layer.beam) {
+      if (!square && !area && !layer.beam) {
         if (layer.absolute) f.scale(clamp(layer.absolute,0.05,2,0.25)*w);
         else f.scaleToObject(clamp(layer.scale,0.1,4,1.5));
       }
@@ -91,7 +100,7 @@ export function animate(p,src,t,result,anchor) {
         for (const axis of ["x","y"]) f.animateProperty("sprite","scale."+axis,{from:0,to:clamp(d.scale,0,4,1),duration,delay});
       }
       if (layer.loop) f.persist().name(loop);
-      else f.duration(clamp(layer.ms,250,6500,1600));
+      else if (!layer.fullClip) f.duration(clamp(layer.ms,250,6500,1600));
       Promise.resolve(s.play()).then(async()=>{
         if (!layer.loop) return;
         // Если концентрация снята или Сглаз перенесён во время вступления.

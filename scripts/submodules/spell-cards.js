@@ -1,8 +1,8 @@
-import { installSlowVisuals } from "./slow-visuals.js?v=3.0.1";
-import { createSaveRequests } from "./save-requests.js?v=3.0.1";
-// GM Hub 3.0.1 · PHB 2014 · запрос игрока → расчёт ГМа → отдельное подтверждение.
+import { installSlowVisuals } from "./slow-visuals.js?v=3.0.2";
+import { createSaveRequests } from "./save-requests.js?v=3.0.2";
+// GM Hub 3.0.2 · PHB 2014 · запрос игрока → расчёт ГМа → отдельное подтверждение.
 import GMHub from "../core.js";
-import { animate, loopName } from "./spell-fx.js?v=3.0.1";
+import { animate, loopName } from "./spell-fx.js?v=3.0.2";
 
 const scope = "gm-hub", key = "spellCard";
 const kit = () => GMHub.lib("kit"), durations = () => GMHub.lib("durations");
@@ -108,6 +108,10 @@ function draft(id,src,targets,level,options={}) {
   return {id,rules:options.rules,level,ability:options.ability??null,crit:!!options.crit,
     anchor:options.anchor?.uuid??null,src:src.uuid,actor:src.actor.uuid,source:src.name,
     turn:turn(),targets:targets.map(t=>({uuid:t.uuid,actor:t.actor.uuid,name:t.name}))};
+}
+// Геометрия направленного слоя в координатах сцены. Через чат идут только числа.
+function areaFx(from,to,width) {
+  return {x:from.x,y:from.y,endX:to.x,endY:to.y,width};
 }
 async function post(p,{card,fx,roll,save}) {
   p.view=card;
@@ -533,13 +537,13 @@ async function confirmSpell(msg,p,selected) {
     } else await payItem(p,src,cost);
     if (!p.anchor) await expireOnUse(src.actor,"1Spell");
     // Область показываем один раз даже при успешных спасах всех целей.
-    const square=p.id==="slow" && p.slowCenter;
-    if (square && gm()) animate(p,src,src,{},anchor);
+    const area=(p.id==="slow" && p.slowCenter) || p.fx?.[0]?.area;
+    if (area && gm()) animate(p,src,src,{},anchor);
     for (const [i,t] of targets.entries()) {
       if (!selected[i]) continue;
       if (!gm()) fail("Активный ГМ сменился.");
       await applyOne(p,src,t,p.results[i],anchor,ctx.beast);
-      if (!square) animate(p,src,t,p.results[i],anchor);
+      if (!area) animate(p,src,t,p.results[i],anchor);
     }
 
   }
@@ -748,7 +752,7 @@ Hooks.on("updateCombat",(c,changes)=>{
 Hooks.on("deleteCombat",c=>turns.delete(c.id));
 Hooks.on("updateWorldTime",()=>single("sweep",sweep));
 GMHub.register({
-  name:"spellCards",local:{saves,expireOnUse,cast,slowArea,itemCast,itemCost,payItem,turn,slot,choose,spellSlots,formula,duration,save,draft,post,hexOn,bonus,meta,abilities},
+  name:"spellCards",local:{saves,areaFx,expireOnUse,cast,slowArea,itemCast,itemCost,payItem,turn,slot,choose,spellSlots,formula,duration,save,draft,post,hexOn,bonus,meta,abilities},
   onReady:()=>{
     installSlowVisuals(animate);
     saves.recover();
