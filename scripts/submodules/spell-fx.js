@@ -5,7 +5,7 @@ const warn=e=>console.warn("gm-hub/spell-fx |",e);
 export function loopName(t,anchor) { return "hub-spell-"+anchor.id+"-"+t.id; }
 // Для постоянного поля используем размер в пикселях сцены, как в areas.
 async function auraField(target,files,loop,anchor,layer,clamp) {
-  const diameter=60*canvas.grid.size/(canvas.scene.grid.distance||5);
+  const diameter=2*clamp(layer.radius,1,1000,1)*canvas.grid.size/(canvas.scene.grid.distance||5);
   for (const file of files) {
     if (!kit().pickFile([file])) continue;
     try {
@@ -13,7 +13,7 @@ async function auraField(target,files,loop,anchor,layer,clamp) {
       sequence.effect().file(file).size(diameter)
         .attachTo(target,{bindAlpha:false,bindRotation:false,bindVisibility:true})
         .belowTokens().opacity(clamp(layer.opacity,0.35,1,0.65))
-        .fadeIn(clamp(layer.fadeIn,0,2000,750)).fadeOut(400)
+        .fadeIn(clamp(layer.fadeIn,0,2000,750)).fadeOut(clamp(layer.fadeOut,0,2000,400))
         .persist().name(loop);
       await sequence.play();
     } catch (error) {
@@ -60,11 +60,11 @@ export function animate(p,src,t,result,anchor) {
       const f=s.effect();
       if (square) {
         if (!file) continue;
-        const diameter=40*canvas.grid.size/(canvas.scene.grid.distance||5);
+        const diameter=p.rules.slow.side*canvas.grid.size/(canvas.scene.grid.distance||5);
         f.file(file).atLocation({x:square.x,y:square.y}).size(diameter*clamp(layer.scale,0.1,4,1));
       } else if (layer.glow) {
-        f.from(target).attachTo(target).filter("Glow",{color:clamp(layer.glow,0,0xffffff,0xd3eb6a),distance:20})
-          .filter("ColorMatrix",{brightness:1.5}).tint(clamp(layer.glow,0,0xffffff,0xd3eb6a));
+        f.from(target).attachTo(target).filter("Glow",{color:clamp(layer.glow,0,0xffffff,0xffffff),distance:clamp(layer.glowDistance,1,100,1)})
+          .filter("ColorMatrix",{brightness:clamp(layer.brightness,0,5,1)}).tint(clamp(layer.glow,0,0xffffff,0xffffff));
       } else {
         f.file(file);
         const offset={x:clamp(layer.x,-2,2,0)*w,y:clamp(layer.y,-2,2,0)*w};
@@ -86,8 +86,9 @@ export function animate(p,src,t,result,anchor) {
       if (layer.pop) f.scaleIn(0,clamp(layer.pop,100,1500,600),{ease:"easeOutBack"});
       if (layer.hue) f.filter("ColorMatrix",{hue:clamp(layer.hue,-360,360,0)});
       if (layer.drift) {
-        f.animateProperty("sprite","position.y",{from:0,to:0.6*w,duration:3000,gridUnits:true,delay:800});
-        for (const axis of ["x","y"]) f.animateProperty("sprite","scale."+axis,{from:0,to:0.15,duration:3000,delay:800});
+        const d=layer.drift, duration=clamp(d.ms,100,6500,1000), delay=clamp(d.delay,0,4000,0);
+        f.animateProperty("sprite","position.y",{from:0,to:clamp(d.y,-4,4,0)*w,duration,gridUnits:true,delay});
+        for (const axis of ["x","y"]) f.animateProperty("sprite","scale."+axis,{from:0,to:clamp(d.scale,0,4,1),duration,delay});
       }
       if (layer.loop) f.persist().name(loop);
       else f.duration(clamp(layer.ms,250,6500,1600));

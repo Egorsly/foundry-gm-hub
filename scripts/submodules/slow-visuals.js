@@ -1,11 +1,5 @@
 // Локальная отметка ГМа. Состояние берём с цели, таймеров на отдельных акторов нет.
-const PERIOD = 8000;
 const meta = e => e?.flags?.["gm-hub"]?.spell;
-const clock = {
-  files:["blfx.spell.cast.slow1.clock1.color1","jb2a.particles.swirl.purple.01.01"],
-  follow:true, scale:1.55, ms:2100, opacity:0.85, fadeIn:200, fadeOut:550
-};
-
 function affected(token) {
   return token.actor?.effects?.find(effect=>{
     const m=meta(effect);
@@ -78,18 +72,20 @@ export function installSlowVisuals(animate) {
     for (const token of canvas.tokens.placeables) {
       const effect=affected(token);
       if (!effect) continue;
+      const clock=meta(effect).rules?.slow?.repeat;
+      const period=clock?.interval;
       live.add(token);
       if (marks.get(token)?.id!==effect.id) {
         remove(token);
-        marks.set(token,{id:effect.id,badge:clockBadge(effect.img),next:now+PERIOD});
+        marks.set(token,{id:effect.id,badge:clockBadge(effect.img),next:now+period});
       }
       position(token);
       const mark=marks.get(token);
-      if (now<mark.next || game.paused || game.users.activeGM?.id!==game.user.id) continue;
-      mark.next=now+PERIOD;
+      if (!Number.isFinite(period) || period<1000 || now<mark.next || game.paused || game.users.activeGM?.id!==game.user.id) continue;
+      mark.next=now+period;
       // Один сетевой показ для всех зрителей сцены. Привязка следует за токеном.
-      const scale=meta(effect).repeatScale ?? clock.scale; // Для уже наложенных эффектов оставляем прежний размер.
-      animate({id:"slow",fx:[{...clock,scale}]},token.document,token.document,{},null);
+      const {files,scale,ms,opacity,fadeIn,fadeOut}=clock;
+      animate({id:"slow",fx:[{files,scale,ms,opacity,fadeIn,fadeOut,follow:true}]},token.document,token.document,{},null);
     }
     for (const token of marks.keys()) if (!live.has(token)) remove(token);
   }

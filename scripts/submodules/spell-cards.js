@@ -1,8 +1,8 @@
-import { installSlowVisuals } from "./slow-visuals.js?v=2.9.3";
-import { createSaveRequests } from "./save-requests.js?v=2.9.3";
-// GM Hub 2.9.3 · PHB 2014 · запрос игрока → расчёт ГМа → отдельное подтверждение.
+import { installSlowVisuals } from "./slow-visuals.js?v=3.0.0";
+import { createSaveRequests } from "./save-requests.js?v=3.0.0";
+// GM Hub 3.0.0 · PHB 2014 · запрос игрока → расчёт ГМа → отдельное подтверждение.
 import GMHub from "../core.js";
-import { animate, loopName } from "./spell-fx.js?v=2.9.3";
+import { animate, loopName } from "./spell-fx.js?v=3.0.0";
 
 const scope = "gm-hub", key = "spellCard";
 const kit = () => GMHub.lib("kit"), durations = () => GMHub.lib("durations");
@@ -12,22 +12,38 @@ const gm = () => game.user.isGM && game.users.activeGM?.id === game.user.id;
 const meta = e => e?.flags?.[scope]?.spell;
 const busy = new Set();
 const abilities = {str:"Сила", dex:"Ловкость", con:"Телосложение", int:"Интеллект", wis:"Мудрость", cha:"Харизма"};
-const specs = {
-  word: ["Исцеляющее слово",1,60,null,0,"Лечение · видимая цель, кроме нежити и конструктов"],
-  whisper: ["Диссонирующий шёпот",1,60,"wis",0,"Психический урон · провал и доступная реакция — бегство по безопасному пути, возможны провоцированные атаки"],
-  hands: ["Пылающие руки",1,15,"dex",0,"Огонь · проверьте конус 15 фт и горючие предметы"],
-  protect: ["Защита от зла и от добра",1,5,null,600,"Согласная цель · помеха атакам шести типов, защита от испуга, очарования и одержимости"],
-  hex: ["Сглаз",1,90,null,3600,"Помеха проверкам характеристики · некротический урон за каждое попадание"],
-  transfer: ["Сглаз · перенос",1,90,null,0,"Бонусное действие без ячейки в последующий свой ход"],
-  bonus: ["Сглаз · другое попадание",1,Infinity,null,0,"Отдельный бонус MIDI · для Разряда встроен"],
-  fire: ["Фейское сияние",1,80,"dex",60,"Проверьте куб 20 фт в пределах 60 фт · преимущество только если цель видна, невидимость не помогает"],
-  aura: ["Аура жизненной силы",3,0,null,60,"Радиус 30 фт · повторите макрос для лечения бонусным действием"],
-  pulse: ["Аура жизненной силы · лечение",3,30,null,0,"Бонусное действие · 2к6 без новой ячейки"],
-  slow: ["Замедление",3,160,"wis",60,"До 6 целей в кубе 40 фт в пределах 120 фт · скорость ×½, КД и спас Ловкости −2, ограничения действий"],
-  invisible: ["Высшая невидимость",4,5,null,60,"Сохраняется после атаки и заклинания"],
-  poly: ["Полиморф",4,60,"wis",3600,"Проверьте согласие, иммунитет перевёртыша и форму зверя"],
-  hold: ["Паралич чудовища",5,90,"wis",60,"Паралич · кроме нежити · повторный спас в конце хода"]
-};
+// Только данные из Item Macro. Обработчики, пути изменений и пределы безопасности остаются здесь.
+const operations=new Set(["word","whisper","hands","protect","hex","transfer","bonus","fire","aura","pulse","slow","invisible","poly","hold"]);
+function rule(p,id=p.id) {
+  const r=p?.rules?.[id];
+  const number=(x,min,max)=>Number.isFinite(x) && x>=min && x<=max;
+  const integer=(x,min,max)=>Number.isInteger(x) && number(x,min,max);
+  const tag=x=>typeof x==="string" && /^[a-z][a-z0-9_-]{0,40}$/i.test(x);
+  const list=x=>Array.isArray(x) && x.length<=64 && x.every(tag);
+  const ability=x=>Object.hasOwn(abilities,x);
+  if (!operations.has(id) || !r || typeof r.name!=="string" || typeof r.hint!=="string" ||
+      !integer(r.base,1,9) || !integer(r.seconds,0,31536000) || !["action","bonus"].includes(r.action) ||
+      (r.range!==null && !number(r.range,0,10000)) || (r.limit!==null && !integer(r.limit,1,500)) ||
+      !integer(r.extraTargets??0,0,100) || (r.save!==null && !ability(r.save)) ||
+      (r.tiers && (!Array.isArray(r.tiers) || !r.tiers.every(t=>integer(t[0],1,9) && integer(t[1],1,31536000)))) ||
+      (r.exclude && !list(r.exclude)) || (r.immune && !list(r.immune)) ||
+      (r.autoPass && !tag(r.autoPass)) || (r.status && !["hold","invisible"].includes(id)) ||
+      (r.dice && !["word","hands","whisper","bonus","pulse"].includes(id)) ||
+      (r.modifier && !ability(r.modifier)) || !integer(r.saveDivisor??1,1,100) ||
+      (["word","hands","whisper","bonus","pulse"].includes(id) &&
+       (!tag(r.damage) || !Array.isArray(r.dice) || !integer(r.dice[0],1,100) ||
+        !integer(r.dice[1],2,100) || !integer(r.dice[2],0,20))) ||
+      (["hold","invisible"].includes(id) && !tag(r.status)) ||
+      (id==="protect" && (!list(r.types) || !list(r.block))) ||
+      (id==="invisible" && !number(r.alpha,0,1)) ||
+      (id==="fire" && (!number(r.dim,0,500) || !/^#[a-f0-9]{6}$/i.test(r.color))) ||
+      (["slow","fire"].includes(id) && !number(r.side,1,1000)) ||
+      (id==="slow" && (!number(r.speed,0,10) || !ability(r.penaltyAbility) ||
+       ![r.penalty,r.ac,r.reactions,r.attacks,r.actions].every(n=>integer(n,-100,100)) ||
+       !integer(r.delayDie,2,100) || !integer(r.delayAt,1,r.delayDie))))
+    fail("Проверьте RULES в Item Macro и создайте новую карточку.");
+  return r;
+}
 const typeOf = a => a.system.details?.type?.value ?? a.system.details?.type;
 const active = (a,id) => a.effects.find(e => !e.disabled && meta(e)?.anchor === id);
 const turn = () => game.combat?.started ? [game.combat.id,game.combat.round,game.combat.combatant?.id].join("/") : "";
@@ -47,10 +63,10 @@ function choose(title,options) {
       {action:"cancel",label:"Отмена",callback:()=>null}]
   });
 }
-function validate(id,src,targets,level) {
-  const [,base,range] = specs[id];
+function validate(id,src,targets,level,rules) {
+  const r=rule({id,rules}), base=r.base, range=(r.range??Infinity)+(r.side??0);
   if (!Number.isInteger(level) || level<base || level>9) fail("Проверьте круг ячейки.");
-  const max = ({hands:Infinity,fire:Infinity,slow:6,hold:level-4})[id] ?? 1;
+  const max = (r.limit??Infinity)+(level-base)*(r.extraTargets??0);
   if (!targets.length || targets.length>max || new Set(targets.map(t=>t.uuid)).size!==targets.length)
     fail("Выберите допустимые цели"+(Number.isFinite(max)?" (до "+max+")":"")+".");
   for (const t of targets) {
@@ -58,9 +74,9 @@ function validate(id,src,targets,level) {
       fail("Откройте сцену заклинателя и проверьте цели.");
     if (Math.max(kit().reachFt(src,t),Math.abs((src.elevation??0)-(t.elevation??0)))>range)
       fail(t.name+" вне дистанции.");
-    if (id==="aura" && t.uuid!==src.uuid || id==="hands" && t.uuid===src.uuid) fail("Недопустимая цель.");
+    if (r.target==="self" && t.uuid!==src.uuid || r.target==="other" && t.uuid===src.uuid) fail("Недопустимая цель.");
     const type = typeOf(t.actor);
-    if (id==="word" && ["undead","construct"].includes(type)) fail("Исцеляющее слово не действует на эту цель.");
+    if (r.exclude?.includes(type)) fail("Исцеляющее слово не действует на эту цель.");
     if (id==="poly" && (t.actor.isPolymorphed || t.actor.system.attributes.hp.value<=0)) fail("Проверьте форму и ОЗ цели.");
   }
 }
@@ -87,8 +103,8 @@ function save(src,ability) {
   return {ability,dc};
 }
 function draft(id,src,targets,level,options={}) {
-  validate(id,src,targets,level);
-  return {id,level,ability:options.ability??null,crit:!!options.crit,
+  validate(id,src,targets,level,options.rules);
+  return {id,rules:options.rules,level,ability:options.ability??null,crit:!!options.crit,
     anchor:options.anchor?.uuid??null,src:src.uuid,actor:src.actor.uuid,source:src.name,
     turn:turn(),targets:targets.map(t=>({uuid:t.uuid,actor:t.actor.uuid,name:t.name}))};
 }
@@ -96,7 +112,7 @@ async function post(p,{card,fx,roll,save}) {
   p.view=card;
   p.fx=fx;
   if (save) {
-    if (save.ability!==specs[p.id][3]) fail("Проверьте характеристику спасброска.");
+    if (save.ability!==rule(p).save) fail("Проверьте характеристику спасброска.");
     p.save=save.ability;
     p.dc=save.dc;
   }
@@ -113,12 +129,12 @@ function frame(p) {
   const lines=Array.isArray(v.lines)?v.lines.slice(0,5):[];
   return '<section style="border-left:4px solid '+color+';padding:6px 9px">'+
     '<div style="font-size:11px;letter-spacing:1px">'+esc(v.tag)+'</div>'+
-    '<h3 style="margin:3px 0">'+esc(specs[p.id][0])+'</h3>'+
+    '<h3 style="margin:3px 0">'+esc(rule(p).name)+'</h3>'+
     '<b>'+esc(p.source)+'</b> → '+p.targets.map(t=>esc(t.name)).join(", ")+
     (p.anchor?" · без ячейки":" · круг "+esc(p.level))+
-    (p.slotKey || p.auraSlot?"<br>"+(bonusActions.has(p.id)?"Бонусное действие":"Действие")+
+    (p.slotKey || p.auraSlot?"<br>"+(rule(p).action==="bonus"?"Бонусное действие":"Действие")+
       " · списать ячейку "+((p.slotKey??p.auraSlot)==="pact"?"договора":"заклинаний"):"")+
-    (p.dc?"<br>"+esc(abilities[specs[p.id][3]])+" · СЛ "+esc(p.dc):"")+
+    (p.dc?"<br>"+esc(abilities[rule(p).save])+" · СЛ "+esc(p.dc):"")+
     (p.formName?"<br><b>Форма · "+esc(p.formName)+" · ПО "+esc(p.formCR)+"</b>":"")+
     (p.dice?"<br><b>"+esc(p.dice)+" = "+esc(p.roll)+"</b>":"")+
     lines.map(l=>"<div>"+esc(l)+"</div>").join("")+
@@ -126,14 +142,20 @@ function frame(p) {
     "</section>";
 }
 function summary(p) {
-  const [name,,,save,seconds,hint]=specs[p.id];
+  const {name,save,seconds,hint,range,limit,side,alpha,damage,dim,ac,speed}=rule(p);
+  const details=[
+    range!=null && range+" фт",side && "Куб "+side+" фт",
+    limit && "Целей до "+(limit+(p.level-rule(p).base)*(rule(p).extraTargets??0)),
+    alpha!=null && "α "+alpha,damage,dim!=null && "Свет "+dim+" фт",
+    ac!=null && "КД "+ac,speed!=null && "Скорость ×"+speed
+  ].filter(Boolean).map(esc).join(" · ");
   const title=p.repeat?"Повторный спас · ":p.revert?"Возврат облика · ":"";
   const label=p.repeat||p.revert?"":p.anchor?" · без ячейки":" · круг "+p.level;
-  return "<b>"+title+name+esc(label)+"</b><br>"+esc(p.source)+" → "+p.targets.map(t=>esc(t.name)).join(", ")+
+  return "<b>"+title+esc(name)+esc(label)+"</b><br>"+esc(p.source)+" → "+p.targets.map(t=>esc(t.name)).join(", ")+
     (p.ability?" · "+esc(abilities[p.ability]):"")+(p.crit?" · крит":"")+
     (p.formName?" · "+esc(p.formName):"")+
     (p.dc?" · "+abilities[save]+" СЛ "+esc(p.dc):"")+
-    (p.revert?"<br>Остаток урона "+p.overflow:p.repeat?"<br>Успех снимает состояние.":"<br>"+hint+
+    (p.revert?"<br>Остаток урона "+p.overflow:p.repeat?"<br>Успех снимает состояние.":"<br>"+details+"<br>"+esc(hint)+
     (seconds?" · концентрация "+duration(p)/60+" мин · заменит прежнюю концентрацию":""));
 }
 async function send(p,rolls=[]) {
@@ -142,7 +164,8 @@ async function send(p,rolls=[]) {
   return ChatMessage.create({whisper:users,content:frame(p),rolls,flags:{[scope]:{[key]:p}}});
 }
 function duration(p) {
-  return p.id==="hex" ? (p.level>=5?24:p.level>=3?8:1)*3600 : specs[p.id][4];
+  const r=rule(p);
+  return r.tiers?.find(([level])=>p.level>=level)?.[1]??r.seconds;
 }
 // Панельные карточки без предмета сохраняют ручной расход.
 function spellSlots(actor,min) {
@@ -154,8 +177,7 @@ function spellSlots(actor,min) {
   }
   return slots;
 }
-const auraSlots=actor=>spellSlots(actor,3);
-const bonusActions=new Set(["pulse","word","hex","transfer"]);
+
 // В dnd5e 6.1 концентрацию создаёт активность принадлежащего актору заклинания.
 function concentrationActivity(actor,item) {
   const activities=Array.from(item.system.activities?.values?.()??[]);
@@ -171,12 +193,12 @@ function itemCost(p,src) {
   const itemId=p.itemId??(["aura","pulse"].includes(p.id)?p.auraItem:null);
   if (!itemId) return null;
   const actor=src.actor, item=actor.items.get(itemId);
-  const base=p.id==="blast"?0:p.id==="pulse"?3:specs[p.id][1];
+  const base=p.id==="blast"?0:rule(p).base;
   if (item?.type!=="spell" || Number(item.system.level)!==base) fail("Проверьте предмет и круг заклинания на листе.");
   if (p.id==="bonus") return null;
   if (p.turn!==turn() || (p.turn && game.combat.combatant?.tokenId!==src.id))
     fail("Используйте заклинание в свой ход.");
-  const kind=bonusActions.has(p.id)?"bonus":"action";
+  const kind=p.id==="blast"?"action":rule(p).action;
   const hud=game.modules?.get("bg3-hud")?.api?.economy;
   if (p.turn && hud?.canPay && game.settings.get("bg3-hud","economyMode")==="block" && !hud.canPay(actor,kind))
     fail("Нет доступного действия для заклинания.");
@@ -190,7 +212,7 @@ async function payItem(p,src,cost=itemCost(p,src)) {
   if (!cost) return;
   const a=src.actor, hud=game.modules?.get("bg3-hud")?.api?.economy;
   if (hud?.payCost && p.turn) {
-    const payment=await hud.payCost(a,cost.kind,{label:p.id==="blast"?"Потусторонний разряд":specs[p.id][0]});
+    const payment=await hud.payCost(a,cost.kind,{label:p.id==="blast"?a.items.get(p.itemId)?.name:rule(p).name});
     if (payment?.ok===false) fail("Не удалось учесть действие.");
   }
   if (cost.slot) {
@@ -201,17 +223,17 @@ async function payItem(p,src,cost=itemCost(p,src)) {
   }
 }
 // Замедление. Центр, размеры и дальность рассчитываются по сетке сцены ГМа и игрока.
-function slowArea(src,point) {
+function slowArea(src,point,r) {
   const {size,distance}=src.parent.grid;
   if (!(size>0 && distance>0) || !Number.isFinite(point?.x) || !Number.isFinite(point?.y))
     fail("Проверьте сетку и положение шаблона Замедления.");
-  const radius=20*size/distance;
+  const radius=r.side/2*size/distance;
   const delta=t=>Math.max(Math.abs(t.x+t.width*size/2-point.x),Math.abs(t.y+t.height*size/2-point.y));
-  return {radius,valid:delta(src)<=6*radius,contains:t=>t.parent===src.parent && delta(t)<=radius};
+  return {radius,valid:delta(src)<=r.range*size/distance,contains:t=>t.parent===src.parent && delta(t)<=radius};
 }
-function checkSlow(src,targets,point) {
-  const area=slowArea(src,point);
-  if (!area.valid) fail("Центр Замедления дальше 120 фт. Разместите шаблон заново.");
+function checkSlow(src,targets,point,r) {
+  const area=slowArea(src,point,r);
+  if (!area.valid) fail("Центр Замедления дальше "+r.range+" фт. Разместите шаблон заново.");
   if (targets.some(t=>!area.contains(t))) fail("Цель вне шаблона Замедления. Повторите выбор.");
 }
 async function itemCast(ctx,prepare) {
@@ -227,7 +249,7 @@ async function itemCast(ctx,prepare) {
       fail("Запустите заклинание из листа своего персонажа.");
     const targets=item && game.user.targets?Array.from(game.user.targets,t=>t.document??t):state.targets;
     async function begin(id,anchor=null,area=null) {
-      const [name,base]=specs[id];
+      const r=rule(ctx,id), {name,base}=r;
       let level=anchor?meta(anchor).level:base, pool;
       if (!anchor && item) {
         const slots=spellSlots(src.actor,base);
@@ -236,15 +258,15 @@ async function itemCast(ctx,prepare) {
         pool=slots.find(s=>s.key===key);
         if (!pool) return null;
         level=pool.level;
-      } else if (!anchor && ["word","hands","whisper","hex","hold"].includes(id)) {
+      } else if (!anchor && (r.dice?.[2] || r.tiers || r.extraTargets)) {
         level=await slot(name,base);
         if (!level) return null;
       }
       const chosen=id==="slow" && area ? area.targets : targets;
-      const p=draft(id,src,chosen,level,{anchor});
+      const p=draft(id,src,chosen,level,{anchor,rules:meta(anchor)?.rules??ctx.rules});
       if (id==="slow" && area) {
         p.slowCenter={x:area.point.x,y:area.point.y};
-        checkSlow(src,chosen,p.slowCenter);
+        checkSlow(src,chosen,p.slowCenter,rule(p));
       }
       if (item) {
         p.itemId=item.id;
@@ -267,13 +289,13 @@ async function context(p) {
   if (!src?.actor || src.actor.uuid!==p.actor || targets.some((t,i)=>!t?.actor || t.actor.uuid!==p.targets[i].actor))
     fail("Участник изменился или исчез. Создайте новый запрос.");
   if (p.repeat) {
-    if (!["slow","hold"].includes(p.id) || targets.length!==1) fail("Некорректный повтор.");
+    if (!["slow","hold"].includes(p.id) || !rule(p).repeatSave || targets.length!==1) fail("Некорректный повтор.");
     const effect=targets[0].actor.effects.get(p.repeat);
     if (effect?.disabled || meta(effect)?.id!==p.id || meta(effect)?.src!==p.src) fail("Состояние уже снято.");
     return {src,targets,effect};
   }
-  validate(p.id,src,targets,p.level);
-  if (p.id==="slow" && p.slowCenter) checkSlow(src,targets,p.slowCenter);
+  validate(p.id,src,targets,p.level,p.rules);
+  if (p.id==="slow" && p.slowCenter) checkSlow(src,targets,p.slowCenter,rule(p));
   itemCost(p,src);
   const anchor=p.anchor && await resolve(p.anchor);
   if (["pulse","transfer","bonus"].includes(p.id)) {
@@ -293,21 +315,27 @@ async function context(p) {
   if (["hex","transfer"].includes(p.id) && !Object.hasOwn(abilities,p.ability)) fail("Не выбрана характеристика.");
   return {src,targets,anchor};
 }
-// Ограничение полученного итога. Для старых запросов без броска нужен новый запуск.
+function dice(p,a) {
+  const r=rule(p);
+  const [base,faces,step]=r.dice;
+  const count=(base+(p.level-r.base)*step)*(p.crit && p.id==="bonus"?2:1);
+  const mod=r.modifier?a.system.abilities?.[r.modifier]?.mod??0:0;
+  return {count,faces,mod};
+}
+function formula(p,a) {
+  const {count,faces,mod}=dice(p,a);
+  return count+"d"+faces+(rule(p).modifier?" + ("+mod+")":"");
+}
 function checkTotal(p,a) {
-  const cha=a.system.abilities?.cha?.mod??0;
-  const limits={
-    word:[p.level+cha,p.level*4+cha],
-    hands:[p.level+2,(p.level+2)*6],whisper:[p.level+2,(p.level+2)*6],
-    bonus:p.crit?[2,12]:[1,6],pulse:[2,12]
-  };
-  const bounds=limits[p.id];
-  if (!bounds) return null;
-  if (!Number.isInteger(p.roll) || p.roll<bounds[0] || p.roll>bounds[1]) fail("Нет корректного броска. Повторите макрос версии 2.6.");
+  if (!rule(p).dice) return null;
+  const {count,faces,mod}=dice(p,a);
+  if (!Number.isInteger(p.roll) || p.roll<count+mod || p.roll>count*faces+mod)
+    fail("Нет корректного броска. Повторите макрос.");
   return p.roll;
 }
-function immune(id,a) {
-  return id==="hold" && (typeOf(a)==="undead" || a.system.traits?.ci?.value?.has?.("paralyzed"));
+function immune(p,a) {
+  const r=rule(p);
+  return !!(r.immune?.includes(typeOf(a)) || (r.status && a.system.traits?.ci?.value?.has?.(r.status)));
 }
 function concentrationIds(a) {
   return a.effects.filter(e=>e.statuses.has("concentrating") || meta(e)?.anchor).map(e=>e.id).sort().join("/");
@@ -315,7 +343,7 @@ function concentrationIds(a) {
 const saves=createSaveRequests({scope,gm,esc,resolve,warn,complete:completeSave});
 function outcome(p,rolled,total,skip=false,autoFail=false,deaf=false,mode=null,by=null) {
   const pass=deaf || (total!==null && total>=p.dc);
-  const value=rolled!==null?Math.max(0,Math.floor(rolled/(pass?2:1))):null;
+  const value=rolled!==null?Math.max(0,Math.floor(rolled/(pass?(rule(p).saveDivisor??1):1))):null;
   const apply=p.repeat?pass:!skip && (!pass || rolled!==null);
   const label=autoFail?"автопровал":skip?"иммунитет":deaf?"глухота · успех":total===null?"":total+(pass?" · успех":" · провал");
   const result=p.repeat?(pass?"снять":"оставить"):rolled!==null?value+" · "+({word:"лечение",pulse:"лечение",bonus:"некротический",whisper:"психический",hands:"огонь"})[p.id]:
@@ -327,15 +355,15 @@ async function completeSave(msg,q,die,by) {
   const p=foundry.utils.deepClone(msg.getFlag(scope,key));
   const pending=p?.results?.[q.index]?.waiting;
   if (!pending || pending.user!==q.user || pending.token!==q.token || pending.actor!==q.actor ||
-      pending.mode!==q.mode || p.dc!==q.dc || specs[p.id][3]!==q.ability) return false;
+      pending.mode!==q.mode || p.dc!==q.dc || rule(p).save!==q.ability) return false;
   p.results[q.index]=outcome(p,pending.rolled,die.total,false,false,false,q.mode,by);
   await msg.update({["flags."+scope+"."+key+".results"]:p.results});
   return true;
 }
 async function calculate(p,modes=[]) {
   const {src,targets,effect}=await context(p);
-  const save=p.save??specs[p.id][3];
-  if (save!==specs[p.id][3]) fail("Ошибка характеристики спаса.");
+  const save=p.save??rule(p).save;
+  if (save!==rule(p).save) fail("Ошибка характеристики спаса.");
   if (!p.repeat && duration(p)) p.previous=concentrationIds(src.actor);
   if (save) {
     const dc=effect?meta(effect).dc:kit().spellDC(src.actor);
@@ -355,10 +383,10 @@ async function calculate(p,modes=[]) {
   const rolled=checkTotal(p,src.actor);
   p.results=[];
   for (const t of targets) {
-    const a=t.actor, skip=!p.repeat && immune(p.id,a);
+    const a=t.actor, skip=!p.repeat && immune(p,a);
     const autoFail=save==="dex" && ["paralyzed","stunned","unconscious","petrified"].some(s=>a.statuses.has(s));
     let total=null, mode=null;
-    const deaf=p.id==="whisper" && a.statuses.has("deafened");
+    const deaf=rule(p).autoPass && a.statuses.has(rule(p).autoPass);
     if (save && !skip && !autoFail && !deaf && !(p.id==="poly" && p.willing)) {
       const index=p.results.length;
       mode=Object.hasOwn(saves.labels,modes[index])?modes[index]:"normal";
@@ -381,13 +409,14 @@ async function calculate(p,modes=[]) {
 function status(msg) { return msg.getFlag(scope,"spellState"); }
 Hooks.on("renderChatMessageHTML",(msg,html)=>{
   const p=msg.getFlag(scope,key);
-  if (!p || !Object.hasOwn(specs,p.id) || !gm()) return;
+  if (!p || !operations.has(p.id) || !p.rules?.[p.id] || !gm()) return;
+  try { rule(p); } catch(error) { console.warn("gm-hub/spellCards | RULES",error); return; }
   const root=html[0]??html, box=root.querySelector(".message-content")??root;
   const ready=!!p.results && msg.author?.isGM;
   const panel=document.createElement("div");
   box.append(panel);
   const checks=[], modes=[];
-  if (!ready && !status(msg) && specs[p.id][3]) for (const t of p.targets) {
+  if (!ready && !status(msg) && rule(p).save) for (const t of p.targets) {
     const row=document.createElement("label"), select=document.createElement("select");
     for (const [value,text] of Object.entries(saves.labels)) {
       const option=document.createElement("option");
@@ -431,7 +460,7 @@ Hooks.on("renderChatMessageHTML",(msg,html)=>{
     });
     return;
   }
-  button(ready?"Подтвердить применение":p.id==="poly"?"Согласие или спасбросок":specs[p.id][3]?"Бросить":"Проверить цели",async()=>{
+  button(ready?"Подтвердить применение":p.id==="poly"?"Согласие или спасбросок":rule(p).save?"Бросить":"Проверить цели",async()=>{
     if (!ready) {
       if (p.revert || p.results) fail("Недопустимый запрос.");
       const copy=foundry.utils.deepClone(p);
@@ -451,7 +480,7 @@ Hooks.on("renderChatMessageHTML",(msg,html)=>{
       await msg.setFlag(scope,"spellState","Результаты в отдельной карточке");
       for (const r of copy.results) if (r.waiting) {
         const {rolled,...q}=r.waiting;
-        await saves.ask(result,q,specs[copy.id][0],copy.targets[q.index].name);
+        await saves.ask(result,q,rule(copy).name,copy.targets[q.index].name);
       }
       return;
     }
@@ -524,18 +553,18 @@ async function endConcentration(effect) {
 }
 async function concentrate(p,src,targets,activity) {
   const a=src.actor;
-  const spell={started:game.time.worldTime,seconds:duration(p),anchor:p.id,src:p.src,level:p.level,ability:p.ability,target:targets[0].uuid};
+  const spell={rules:p.rules,started:game.time.worldTime,seconds:duration(p),anchor:p.id,src:p.src,level:p.level,ability:p.ability,target:targets[0].uuid};
   if (activity) {
-    const hours=spell.seconds>=3600;
+    const units=spell.seconds%3600===0?"hours":spell.seconds%60===0?"minutes":"seconds";
     const effect=await a.beginConcentrating(activity,{
-      "flags.dnd5e.scaling":p.level-specs[p.id][1],
+      "flags.dnd5e.scaling":p.level-rule(p).base,
       flags:{[scope]:{spell}},
-      duration:{value:spell.seconds/(hours?3600:60),units:hours?"hours":"minutes"}
+      duration:{value:spell.seconds/({hours:3600,minutes:60,seconds:1})[units],units}
     });
     if (!effect) fail("dnd5e отменил концентрацию. Ячейка не списана.");
     try {
       const update=p.id==="aura"?durations().link({name:effect.name},{anims:[loopName(src,effect)]}):{};
-      if (p.level!==specs[p.id][1]) update["flags.dnd5e.spellLevel"]=p.level;
+      if (p.level!==rule(p).base) update["flags.dnd5e.spellLevel"]=p.level;
       if (Object.keys(update).length) await effect.update(update);
       return effect;
     } catch (error) {
@@ -545,7 +574,7 @@ async function concentrate(p,src,targets,activity) {
   }
   // Старый запуск с панели без предмета не имеет Activity.
   const [e]=await a.createEmbeddedDocuments("ActiveEffect",[{
-    name:"Концентрация · "+specs[p.id][0],statuses:["concentrating"],
+    name:"Концентрация · "+rule(p).name,statuses:["concentrating"],
     img:"icons/svg/aura.svg",duration:{seconds:duration(p),startTime:game.time.worldTime},
     flags:{[scope]:{spell}}
   }]);
@@ -555,14 +584,15 @@ async function concentrate(p,src,targets,activity) {
 }
 const add=(key,value,type="add")=>({key,value:String(value),type,priority:20});
 function changes(id,p) {
+  const r=rule(p,id);
   switch(id) {
     case "slow": return [
-      ...["walk","fly","swim","climb","burrow"].map(k=>add("system.attributes.movement."+k,0.5,"multiply")),
-      add("system.attributes.ac.bonus",-2),
-      add("flags.bg3-hud.bonus.reaction",-99),add("flags.bg3-hud.cap.attack",1,"override"),
-      add("flags.bg3-hud.cap.actionOrBonus",1,"override")];
+      ...["walk","fly","swim","climb","burrow"].map(k=>add("system.attributes.movement."+k,r.speed,"multiply")),
+      add("system.attributes.ac.bonus",r.ac),
+      add("flags.bg3-hud.bonus.reaction",r.reactions),add("flags.bg3-hud.cap.attack",r.attacks,"override"),
+      add("flags.bg3-hud.cap.actionOrBonus",r.actions,"override")];
     case "protect": return [add("flags.midi-qol.grants.disadvantage.attack.all",
-      '["aberration","celestial","elemental","fey","fiend","undead"].includes(raceOrType)',"custom")];
+      JSON.stringify(r.types)+".includes(raceOrType)","custom")];
     case "hex": return [add("flags.midi-qol.disadvantage.ability.check."+p.ability,1,"override")];
     case "fire": return [add("flags.midi-qol.grants.advantage.attack.all",1,"override")];
     default:return [];
@@ -572,9 +602,9 @@ async function applyOne(p,src,t,r,anchor,beast) {
   let id=p.id;
   const a=t.actor;
   if (id==="pulse" && p.turn) await anchor.update({"flags.gm-hub.spell.pulse":p.turn});
-  if (id==="word" || id==="pulse") return a.applyDamage([{type:"healing",value:r.value}]);
+  if (id==="word" || id==="pulse") return a.applyDamage([{type:rule(p).damage,value:r.value}]);
   if (id==="hands" || id==="whisper") {
-    await a.applyDamage([{type:id==="hands"?"fire":"psychic",value:r.value,properties:new Set(["mgc"])}]);
+    await a.applyDamage([{type:rule(p).damage,value:r.value,properties:new Set(["mgc"])}]);
     if (id==="whisper" && !r.pass) ui.notifications.info(t.name+" · если есть реакция, потратьте её на бегство.");
     return;
   }
@@ -592,34 +622,33 @@ async function applyOne(p,src,t,r,anchor,beast) {
   const lit=a.effects.some(e=>meta(e)?.id==="fire" && !e.disabled);
   if (id==="invisible") opts.restore=[{uuid:t.uuid,changes:{alpha:t.alpha}}];
   if (id==="fire") opts.restore=[{uuid:t.uuid,changes:{"light.dim":t.light.dim,"light.color":t.light.color}}];
-  const spell={id,alpha:t.alpha,ability:p.ability??null,src:p.src,link:anchor.uuid,dc:p.dc??null,target:t.uuid,level:p.level};
-  if (id==="slow") {
-    const scale=p.fx?.[0]?.repeatScale;
-    if (Number.isFinite(scale)) spell.repeatScale=Math.min(4,Math.max(0.1,scale));
-  }
+  const spell={id,rules:p.rules,alpha:t.alpha,ability:p.ability??null,src:p.src,link:anchor.uuid,dc:p.dc??null,target:t.uuid,level:p.level};
   // Берём картинку с предмета заклинателя на стороне ГМа.
   const itemImg=src.actor.items?.get(p.itemId)?.img;
   const data=durations().link({
-    name:specs[id][0]+(id==="hex"?" · "+abilities[p.ability]:""),origin:anchor.uuid,
+    name:rule(p,id).name+(id==="hex"?" · "+abilities[p.ability]:""),origin:anchor.uuid,
     img:itemImg || (({hold:"icons/svg/paralysis.svg",invisible:"icons/svg/invisible.svg",slow:"modules/gm-hub/icons/slow.svg"})[id]??"icons/svg/aura.svg"),
-    statuses:id==="hold"?["paralyzed"]:id==="invisible" && !lit?["invisible"]:[],
+    statuses:rule(p,id).status && (id!=="invisible" || !lit)?[rule(p,id).status]:[],
     system:{changes:changes(id,p)},flags:{[scope]:{spell}}
   },opts);
   const [e]=await a.createEmbeddedDocuments("ActiveEffect",[data]);
   if (!e) fail("Не удалось создать эффект.");
-  if (id==="invisible" && !lit) await t.update({alpha:0.25});
+  if (id==="invisible" && !lit) await t.update({alpha:rule(p).alpha});
   if (id==="fire") {
-    await t.update({"light.dim":Math.max(10,t.light.dim),"light.color":"#aa66ff"});
+    await t.update({"light.dim":Math.max(rule(p).dim,t.light.dim),"light.color":rule(p).color});
     await syncVisibility(a,true);
   }
 }
 async function bonus(src,t,total) {
   if (!globalThis.MidiQOL?.DamageOnlyWorkflow || !t.object) fail("Сглаз требует MIDI и открытую сцену цели.");
-  if (!Number.isInteger(total) || total<1 || total>12) fail("Некорректный урон Сглаза.");
+  const m=meta(hexOn(src,t));
+  const r=rule(m,"bonus");
+  const {count,faces}=dice({...m,id:"bonus",crit:true},src.actor);
+  if (!Number.isInteger(total) || total<1 || total>count*faces) fail("Некорректный урон Сглаза.");
   const RollClass=CONFIG.Dice?.DamageRoll??Roll;
   const roll=await new RollClass(String(total)).evaluate();
-  new MidiQOL.DamageOnlyWorkflow(src.actor,src,roll.total,"necrotic",[t.object],roll,
-    {flavor:"Сглаз · некротический урон",itemCardId:"new"});
+  new MidiQOL.DamageOnlyWorkflow(src.actor,src,roll.total,r.damage,[t.object],roll,
+    {flavor:esc(r.name),itemCardId:"new"});
 }
 async function transform(p,src,t,anchor,beast) {
   const a=t.actor;
@@ -638,7 +667,7 @@ async function transform(p,src,t,anchor,beast) {
       anchor=created;
     }
   }
-  await current.setFlag(scope,"poly",{link:anchor.uuid,original:p.actor,src:p.src,source:p.source,
+  await current.setFlag(scope,"poly",{rules:p.rules,level:p.level,link:anchor.uuid,original:p.actor,src:p.src,source:p.source,
     fx:p.fx??[],target:current.uuid,actor:current.actor.uuid,overflow:0,cast:foundry.utils.randomID()});
 }
 async function restore(p) {
@@ -663,8 +692,8 @@ async function checkForm(t,amount=0) {
   await single("poly/"+f.cast,async()=>{
     if (f.message && game.messages.has(f.message)) return;
     if (t.actor.system.attributes.hp.value>0 && await resolve(f.link)) return;
-    const msg=await send({id:"poly",src:f.src,actor:f.actor,source:f.source,level:4,revert:true,
-      cast:f.cast,fx:f.fx??[],overflow:amount,targets:[{uuid:t.uuid,name:t.name}],results:[{text:"Вернуть исходную форму",apply:true}]});
+    const msg=await send({id:"poly",src:f.src,actor:f.actor,source:f.source,rules:f.rules,level:f.level,revert:true,
+      cast:f.cast,fx:f.fx??[],overflow:amount,targets:[{uuid:t.uuid,actor:t.actor.uuid,name:t.name}],results:[{text:"Вернуть исходную форму",apply:true}]});
     await t.setFlag(scope,"poly.message",msg.id);
   });
 }
@@ -707,15 +736,15 @@ Hooks.on("updateCombat",(c,changes)=>{
   const t=c.combatants.get(last?.id??c.previous?.combatantId)?.token;
   for (const e of t?.actor?.effects??[]) {
     const m=meta(e);
-    if (!["slow","hold"].includes(m?.id) || e.disabled || m.target!==t.uuid) continue;
-    resolve(m.src).then(src=>src?.actor && send({id:m.id,level:m.level,repeat:e.id,src:m.src,
-      source:src.name,actor:src.actor.uuid,targets:[{uuid:t.uuid,name:t.name}]})).catch(warn);
+    if (!["slow","hold"].includes(m?.id) || !m.rules?.[m.id]?.repeatSave || e.disabled || m.target!==t.uuid) continue;
+    resolve(m.src).then(src=>src?.actor && send({id:m.id,rules:m.rules,level:m.level,repeat:e.id,src:m.src,
+      source:src.name,actor:src.actor.uuid,targets:[{uuid:t.uuid,actor:t.actor.uuid,name:t.name}]})).catch(warn);
   }
 });
 Hooks.on("deleteCombat",c=>turns.delete(c.id));
 Hooks.on("updateWorldTime",()=>single("sweep",sweep));
 GMHub.register({
-  name:"spellCards",local:{saves,cast,slowArea,itemCast,itemCost,payItem,turn,slot,choose,auraSlots,save,draft,post,hexOn,bonus,meta,abilities},
+  name:"spellCards",local:{saves,cast,slowArea,itemCast,itemCost,payItem,turn,slot,choose,spellSlots,formula,duration,save,draft,post,hexOn,bonus,meta,abilities},
   onReady:()=>{
     installSlowVisuals(animate);
     saves.recover();
@@ -739,35 +768,39 @@ function delayButton(panel,p) {
     const who=await choose("Кто произносит заклинание?",affected.map(t=>[t.uuid,t.name]));
     if (!who) return;
     const t=affected.find(t=>t.uuid===who);
-    const roll=await new Roll("1d20").evaluate();
+    const roll=await new Roll("1d"+rule(p).delayDie).evaluate();
     await ChatMessage.create({whisper:game.users.filter(u=>u.isGM).map(u=>u.id),rolls:[roll],
-      content:"<b>Замедление · "+esc(t.name)+" · "+roll.total+"</b><br>"+(roll.total>=11?
+      content:"<b>Замедление · "+esc(t.name)+" · "+roll.total+"</b><br>"+(roll.total>=rule(p).delayAt?
         "Отложите подтверждение до следующего хода. Нужно снова потратить действие, иначе заклинание пропадает.":
         "Можно подтвердить заклинание сейчас.")});
   });
   panel.append(b);
 }
-function protectedFrom(a,origin) {
+function protectedFrom(a,origin,effect) {
   if (!origin || !a?.effects?.some(e=>!e.disabled && meta(e)?.id==="protect")) return false;
   const doc=foundry.utils.fromUuidSync(origin);
   const source=doc?.actor??doc?.item?.actor??(doc?.documentName==="Actor"?doc:null);
-  return !!source && ["aberration","celestial","elemental","fey","fiend","undead"].includes(typeOf(source));
+  return !!source && a.effects.some(e=>{
+    const r=meta(e)?.rules?.protect;
+    return !e.disabled && meta(e)?.id==="protect" && r?.types.includes(typeOf(source)) &&
+      r.block.some(s=>effect.statuses?.has(s));
+  });
 }
 Hooks.on("preCreateActiveEffect",e=>{
-  if (!["charmed","frightened","possessed"].some(s=>e.statuses?.has(s))) return;
-  if (!protectedFrom(e.parent,e.origin)) return;
+  if (!protectedFrom(e.parent,e.origin,e)) return;
   ui.notifications.info("Защита от зла и от добра · состояние заблокировано.");
   return false;
 });
 
 Hooks.on("dnd5e.preRollSavingThrow",config=>{
   const actor=config.subject;
-  if (config.ability==="dex" && actor?.effects?.some(e=>!e.disabled && meta(e)?.id==="slow"))
-    config.rolls?.[0]?.parts?.push("-2");
+  const slow=meta(actor?.effects?.find(e=>!e.disabled && meta(e)?.id==="slow"))?.rules?.slow;
+  if (slow && config.ability===slow.penaltyAbility)
+    config.rolls?.[0]?.parts?.push(String(slow.penalty));
   const origin=config.activity?.item?.uuid??config.item?.uuid;
-  if (!origin || !protectedFrom(actor,origin)) return;
+  if (!origin || !actor?.effects) return;
   if (actor.effects.some(e=>!e.disabled && e.origin===origin &&
-      ["charmed","frightened","possessed"].some(s=>e.statuses?.has(s)))) {
+      protectedFrom(actor,origin,e))) {
     for (const roll of config.rolls??[]) (roll.options??={}).advantage=true;
   }
 });
@@ -782,8 +815,8 @@ async function syncVisibility(a,lit) {
   for (const e of a.effects) {
     if (meta(e)?.id!=="invisible" || e.disabled) continue;
     const token=await resolve(meta(e).target);
-    await e.update({statuses:lit?[]:["invisible"]});
-    if (token) await token.update({alpha:lit?meta(e).alpha:0.25});
+    await e.update({statuses:lit?[]:[rule(meta(e)).status]});
+    if (token) await token.update({alpha:lit?meta(e).alpha:rule(meta(e)).alpha});
   }
 }
 Hooks.on("deleteActiveEffect",e=>{

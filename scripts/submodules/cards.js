@@ -129,7 +129,9 @@ function blastDestination(src, dst, feet) {
   const rect = canvas.dimensions.sceneRect;
   const origin = { x: dst.x + dst.width*size/2, y: dst.y + dst.height*size/2 };
   let best = null;
-  for (let n = 5; n <= Math.abs(feet); n += 5) {
+  const distance=Math.abs(feet);
+  const step=Math.max(1,grid.distance);
+  for (let n=Math.min(step,distance); n<=distance; n=Math.min(n+step,distance)) {
     const ratio = Math.sign(feet) * n * size / grid.distance / span;
     if (ratio <= -1) break;
     const x = Math.round(dst.x + dx*ratio), y = Math.round(dst.y + dy*ratio);
@@ -140,6 +142,7 @@ function blastDestination(src, dst, feet) {
         x < o.x + o.width*size && x + dst.width*size > o.x &&
         y < o.y + o.height*size && y + dst.height*size > o.y)) break;
     best = { x, y, n };
+    if (n===distance) break;
   }
   return best;
 }
@@ -151,14 +154,15 @@ async function blastMoves(src, target, report, step = (_label, operation) => ope
   const once = target.blast.grasp;
   const key = "graspOfHadarUsed";
   let pulls = 0, pushes = 0;
-  for (const feet of target.blast.moves.slice(0,5)) {
-    if (feet === -10) {
+  for (const feet of target.blast.moves.slice(0,Math.min(32,target.damage.length+1))) {
+    if (!Number.isInteger(feet) || !feet || Math.abs(feet)>100) continue;
+    if (feet < 0) {
       if (++pulls > 1 || !once || !blastTurnValid(src, once.turnKey) ||
           (once.turnKey !== "nc" && src.actor.getFlag("world", key)?.turnKey === once.turnKey)) {
         report.push("Хватка Хадара недоступна в этот ход");
         continue;
       }
-    } else if (![5,10].includes(feet) || ++pushes > Math.min(4, target.damage.length)) continue;
+    } else if (++pushes > target.damage.length) continue;
     const pos = blastDestination(src, dst, feet);
     const label = feet < 0 ? "Хватка Хадара" : "толчок";
     if (!pos || !await step(target.name+" · "+label+" "+pos.n+" фт", () => dst.move({ x: pos.x, y: pos.y }, { forced: true, bg3hud:{ignoreMovement:true} }))) {
