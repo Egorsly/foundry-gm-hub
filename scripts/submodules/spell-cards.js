@@ -1,8 +1,8 @@
-import { installSlowVisuals } from "./slow-visuals.js?v=3.0.7";
-import { createSaveRequests } from "./save-requests.js?v=3.0.7";
-// GM Hub 3.0.7 · PHB 2014 · запрос игрока → расчёт ГМа → отдельное подтверждение.
+import { installSlowVisuals } from "./slow-visuals.js?v=3.1.0";
+import { createSaveRequests } from "./save-requests.js?v=3.1.0";
+// GM Hub 3.1.0 · PHB 2014 · запрос игрока → расчёт ГМа → отдельное подтверждение.
 import GMHub from "../core.js";
-import { animate, loopName } from "./spell-fx.js?v=3.0.7";
+import { animate, loopName } from "./spell-fx.js?v=3.1.0";
 
 const scope = "gm-hub", key = "spellCard";
 const kit = () => GMHub.lib("kit"), durations = () => GMHub.lib("durations");
@@ -13,7 +13,7 @@ const meta = e => e?.flags?.[scope]?.spell;
 const busy = new Set();
 const abilities = {str:"Сила", dex:"Ловкость", con:"Телосложение", int:"Интеллект", wis:"Мудрость", cha:"Харизма"};
 // Только данные из Item Macro. Обработчики, пути изменений и пределы безопасности остаются здесь.
-const operations=new Set(["word","whisper","hands","protect","hex","transfer","bonus","fire","aura","pulse","slow","invisible","poly","hold"]);
+const operations=new Set(["combat","word","whisper","hands","protect","hex","transfer","bonus","fire","aura","pulse","slow","invisible","poly","hold"]);
 function rule(p,id=p.id) {
   const r=p?.rules?.[id];
   const number=(x,min,max)=>Number.isFinite(x) && x>=min && x<=max;
@@ -22,7 +22,7 @@ function rule(p,id=p.id) {
   const list=x=>Array.isArray(x) && x.length<=64 && x.every(tag);
   const ability=x=>Object.hasOwn(abilities,x);
   if (!operations.has(id) || !r || typeof r.name!=="string" || typeof r.hint!=="string" ||
-      !integer(r.base,1,9) || !integer(r.seconds,0,31536000) || !["action","bonus"].includes(r.action) ||
+      !integer(r.base,id==="combat"?0:1,9) || !integer(r.seconds,0,31536000) || !["action","bonus",...(id==="combat"?["reaction"]:[])].includes(r.action) ||
       (r.range!==null && !number(r.range,0,10000)) || (r.limit!==null && !integer(r.limit,1,500)) ||
       !integer(r.extraTargets??0,0,100) || (r.save!==null && !ability(r.save)) ||
       (r.tiers && (!Array.isArray(r.tiers) || !r.tiers.every(t=>integer(t[0],1,9) && integer(t[1],1,31536000)))) ||
@@ -65,6 +65,7 @@ function choose(title,options) {
   });
 }
 function validate(id,src,targets,level,rules,center=null) {
+  if (id==="combat") fail("Используйте карточку боевого заклинания.");
   const r=rule({id,rules}), base=r.base, range=(r.range??Infinity)+(r.side??0);
   if (!Number.isInteger(level) || level<base || level>9) fail("Проверьте круг ячейки.");
   const max = (r.limit??Infinity)+(level-base)*(r.extraTargets??0);
@@ -312,12 +313,17 @@ function itemCost(p,src) {
   const base=p.id==="blast"?0:rule(p).base;
   if (item?.type!=="spell" || Number(item.system.level)!==base) fail("Проверьте предмет и круг заклинания на листе.");
   if (p.id==="bonus") return null;
-  if (p.turn!==turn() || (p.turn && game.combat.combatant?.tokenId!==src.id))
+  if (p.turn!==turn() || (p.turn && !(p.id==="combat" && rule(p).action==="reaction") && game.combat.combatant?.tokenId!==src.id))
     fail("Используйте заклинание в свой ход.");
   const kind=p.id==="blast"?"action":rule(p).action;
   const hud=game.modules?.get("bg3-hud")?.api?.economy;
   if (p.turn && hud?.canPay && game.settings.get("bg3-hud","economyMode")==="block" && !hud.canPay(actor,kind))
     fail("Нет доступного действия для заклинания.");
+  if (p.id==="combat" && (base===0 || rule(p).innate)) {
+    const uses=item.system.uses;
+    if (base && !(Number(uses?.max)>Number(uses?.spent??0))) fail("Нет использований. Настройте запас на самом предмете.");
+    return {kind,charge:base?item:null,activity:duration(p)?concentrationActivity(actor,item):null};
+  }
   if (["pulse","transfer","blast"].includes(p.id)) return {kind};
   if (p.id==="aura" && active(actor,"aura")) fail("Аура уже действует. Повторите запуск для лечения.");
   const slot=spellSlots(actor,base).find(s=>s.key===(p.slotKey??p.auraSlot) && s.level===p.level);
@@ -331,6 +337,7 @@ async function payItem(p,src,cost=itemCost(p,src)) {
     const payment=await hud.payCost(a,cost.kind,{label:p.id==="blast"?a.items.get(p.itemId)?.name:rule(p).name});
     if (payment?.ok===false) fail("Не удалось учесть действие.");
   }
+  if (cost.charge) await cost.charge.update({"system.uses.spent":Number(cost.charge.system.uses.spent??0)+1});
   if (cost.slot) {
     const {key,level}=cost.slot;
     const pool=spellSlots(a,level).find(s=>s.key===key && s.level===level);
@@ -495,6 +502,7 @@ function outcome(p,rolled,total,skip=false,autoFail=false,deaf=false,mode=null,b
   return {apply,value,pass,text:[by,mode && saves.labels[mode],label,result].filter(Boolean).join(" · ")};
 }
 async function completeSave(msg,q,die,by) {
+  if (q.kind==="combat") return GMHub.lib("combatSpells").acceptSave(msg,q,die,by);
   if (q.kind==="area") return GMHub.lib("areas").acceptSave(msg,q,die);
   const p=foundry.utils.deepClone(msg.getFlag(scope,key));
   const pending=p?.results?.[q.index]?.waiting;
@@ -926,7 +934,7 @@ Hooks.on("canvasReady",()=>{
 });
 Hooks.on("updateWorldTime",()=>single("sweep",sweep));
 GMHub.register({
-  name:"spellCards",local:{saves,onMarkedHit,areaFx,expireOnUse,cast,cubeArea,slowArea,itemCast,itemCost,payItem,turn,slot,choose,spellSlots,formula,duration,save,draft,post,hexOn,bonus,meta,abilities},
+  name:"spellCards",local:{saves,concentrate,endConcentration,concentrationIds,rule,onMarkedHit,areaFx,expireOnUse,cast,cubeArea,slowArea,itemCast,itemCost,payItem,turn,slot,choose,spellSlots,formula,duration,save,draft,post,hexOn,bonus,meta,abilities},
   onReady:()=>{
     installSlowVisuals(animate);
     saves.recover();

@@ -1,0 +1,526 @@
+import GMHub from "../core.js";
+
+// Item Macro задаёт параметры. В чате передаются данные, никогда не код.
+const scope="gm-hub", key="combatSpell";
+const cards=()=>GMHub.lib("spellCards"), kit=()=>GMHub.lib("kit");
+const gm=()=>game.user.isGM && game.users.activeGM?.id===game.user.id;
+const resolve=id=>foundry.utils.fromUuid(id);
+const esc=x=>foundry.utils.escapeHTML(String(x??""));
+const fail=text=>{throw Error(text);};
+const warn=e=>{console.warn("gm-hub/combatSpells |",e);ui.notifications.warn(e.message);};
+const clone=x=>foundry.utils.deepClone(x);
+const flag=d=>d?.flags?.[scope]?.[key];
+const state=m=>m.getFlag(scope,"spellState");
+const busy=new Set();
+async function once(id,run) {
+  if (busy.has(id)) return;
+  busy.add(id);
+  try {return await run();} catch(e){warn(e);} finally {busy.delete(id);}
+}
+const center=t=>({x:t.x+t.width*t.parent.grid.size/2,y:t.y+t.height*t.parent.grid.size/2});
+const feet=(s,a,b)=>Math.hypot(a.x-b.x,a.y-b.y)*s.grid.distance/s.grid.size;
+const diameter=(s,r)=>2*r.radius*s.grid.size/s.grid.distance;
+function inside(t,point,r) {
+  const d=t.parent.grid.size, c=center(t);
+  const x=Math.max(0,Math.abs(c.x-point.x)-Math.max(0,t.width-1)*d/2);
+  const y=Math.max(0,Math.abs(c.y-point.y)-Math.max(0,t.height-1)*d/2);
+  return (r.square?Math.max(x,y):Math.hypot(x,y))<=diameter(t.parent,r)/2+0.01;
+}
+function areaTargets(src,p) {
+  const r=p.rules.combat;
+  return Array.from(src.parent.tokens).filter(t=>t.actor && (!r.excludeSelf || t.uuid!==src.uuid) && inside(t,p.point,r));
+}
+const ref=t=>({uuid:t.uuid,actor:t.actor.uuid,name:t.name});
+const types=["psychic","fire","lightning","cold","acid","necrotic","force","bludgeoning"];
+const integer=(n,min,max)=>Number.isInteger(n)&&n>=min&&n<=max;
+function validateRule(p) {
+  if (p.id!=="combat" || p.anchor || p.repeat || p.revert) fail("Неверный запрос.");
+  const r=cards().rule(p);
+  if (!integer(p.level,r.base,9) || !integer(r.range,0,1000) ||
+    (r.radius && !integer(r.radius,1,100)) || !Array.isArray(r.fx) ||
+    !r.fx.every(f=>/^(jb2a|blfx)\.[a-z0-9_.-]+$/i.test(f)) || r.fx.length>6 ||
+    (r.damage && !types.includes(r.damage)) || (r.condition && !["restrained","incapacitated","blinded"].includes(r.condition)) ||
+    !/^#[a-f0-9]{6}$/i.test(r.color) || !/^[^<>]{1,90}$/.test(r.name)) fail("Проверьте параметры заклинания.");
+  return r;
+}
+function checkPoint(src,p) {
+  const r=p.rules.combat, q=p.point;
+  if (!q || ![q.x,q.y].every(Number.isFinite) || feet(src.parent,center(src),q)>r.range+0.1 ||
+    !canvas.dimensions.sceneRect.contains(q.x,q.y)) fail("Точка вне дистанции или сцены.");
+}
+function armored(a) {
+  return a.items.some(i=>i.type==="equipment" && i.system.equipped && ["light","medium","heavy"].includes(i.system.type?.value));
+}
+async function context(p,author) {
+  const r=validateRule(p),src=await resolve(p.src);
+  if (!src?.actor || src.parent!==canvas.scene || src.actor.uuid!==p.actor ||
+      !src.actor.testUserPermission(author,"OWNER")) fail("Откройте сцену заклинателя и проверьте владельца.");
+  const targets=await Promise.all(p.targets.map(x=>resolve(x.uuid)));
+  if (targets.some((t,i)=>!t?.actor || t.parent!==src.parent || t.actor.uuid!==p.targets[i].actor)) fail("Цель изменилась.");
+  if (p.trigger) {
+    const link=await resolve(p.link);
+    if (!author.isGM || !link || link.disabled || targets.length!==1 || p.turn!==cards().turn()) fail("Эффект или ход закончился.");
+    const f=flag(link);
+    if (!f || f.src!==p.src || (f.target && f.target!==targets[0].uuid)) fail("Связь с эффектом изменилась.");
+    if (f.link && !(await resolve(f.link))) fail("Концентрация закончилась.");
+    return {src,targets,link};
+  }
+  if (!p.itemId || p.level<r.base || (r.innate && p.level!==(r.castLevel??r.base))) fail("Проверьте Item Macro.");
+  const cost=cards().itemCost(p,src);
+  if (p.dc && p.dc!==kit().spellDC(src.actor)) fail("СЛ изменилась.");
+  if (r.radius || r.teleport) checkPoint(src,p);
+  if (r.excludeSelf && feet(src.parent,center(src),p.point)>0.1) fail("Заклинатель переместился.");
+  if (r.radius && !r.zone) {
+    const set=new Set(areaTargets(src,p).map(t=>t.uuid));
+    if (targets.length!==set.size || targets.some(t=>!set.has(t.uuid))) fail("Состав области изменился. Повторите применение.");
+  } else {
+    if (!targets.length || targets.length>(r.limit??1) || new Set(targets).size!==targets.length ||
+        (r.self && targets[0]!==src)) fail("Проверьте число целей.");
+    for (const t of targets) {
+      if (kit().reachFt(src,t)>(r.teleport?r.passenger??0:r.range)) fail("Цель вне дистанции.");
+      if (r.armor && armored(t.actor)) fail("Цель носит доспех.");
+    }
+  }
+  if (r.teleport) p.moves=destinations(src,targets,p);
+  return {src,targets,cost};
+}
+function destinations(src,targets,p) {
+  const r=p.rules.combat, scene=src.parent, size=scene.grid.size;
+  if (targets.slice(1).some(t=>t.width>src.width || t.height>src.height)) fail("Спутник слишком велик.");
+  const moves=targets.map(t=>({_id:t.id,x:Math.round(p.point.x-src.width*size/2+t.x-src.x),
+    y:Math.round(p.point.y-src.height*size/2+t.y-src.y)}));
+  for (const [i,m] of moves.entries()) {
+    const right=m.x+targets[i].width*size,bottom=m.y+targets[i].height*size;
+    if (!canvas.dimensions.sceneRect.contains(m.x,m.y) || !canvas.dimensions.sceneRect.contains(right-1,bottom-1)) fail("За границей сцены.");
+    if (scene.tokens.some(t=>!targets.includes(t) && t.actor && t.x<right && t.y<bottom &&
+      t.x+t.width*size>m.x && t.y+t.height*size>m.y)) {
+      if (r.collision) return null;
+      fail("Место занято.");
+    }
+  }
+  return moves;
+}
+async function send(p,rolls=[]) {
+  const r=validateRule(p);
+  const lines=[p.tag,r.name,p.source,r.hint,...(p.lines??[]),...(!p.results?p.targets.map(t=>t.name):[])];
+  const content='<section style="border-left:4px solid '+r.color+';padding:6px">'+lines.filter(Boolean)
+    .map((l,i)=>i===1?"<h3>"+esc(l)+"</h3>":"<div>"+esc(l)+"</div>").join("")+'</section>';
+  return ChatMessage.create({whisper:game.users.filter(u=>u.isGM).map(u=>u.id),content,rolls,flags:{[scope]:{[key]:p}}});
+}
+function outcome(p,total,who="") {
+  const r=p.rules.combat, pass=total!==null && total>=p.dc;
+  const amount=pass && !r.full?(r.half?Math.floor(p.value/2):0):p.value;
+  return {pass,amount,text:[who,total===null?"":total+(pass?" · успех":" · провал"),
+    r.damage?amount+" "+r.damage:"",!pass?r.effect:""].filter(Boolean).join(" · ") || "Подтвердить"};
+}
+async function acceptSave(msg,q,die,by) {
+  const p=clone(flag(msg)), w=p?.results?.[q.index]?.waiting;
+  if (!w || w.user!==q.user || w.token!==q.token || w.actor!==q.actor || q.ability!==w.ability || q.dc!==w.dc) return false;
+  p.results[q.index]=outcome(p,die.total,by);
+  await msg.update({["flags."+scope+"."+key+".results"]:p.results});
+  return true;
+}
+function attackResult(src,t,p,rolls) {
+  const r=p.rules.combat, ac=kit().getAC(t), hits=[];
+  if (!Number.isFinite(ac)) fail("Нет КД цели.");
+  for (const shot of p.shots.filter(x=>x.target===t.uuid)) {
+    const attack=rolls[shot.attack],nat=kit().getNaturalD20(attack);
+    if (!nat || !Number.isFinite(attack.total)) fail("Нет броска атаки.");
+    const hit=nat===20 || (nat!==1 && attack.total>=ac),crit=nat===20;
+    const value=hit?rolls[shot.damage]?.total:0;
+    if (!integer(value,0,1000)) fail("Нет урона атаки.");
+    const bonus=hit && shot.hex!=null && cards().hexOn(src,t)?rolls[shot.hex]?.total:0;
+    hits.push({hit,crit,value,bonus,text:attack.total+" против КД "+ac+" · "+(crit?"крит":hit?"попадание":"промах")+
+      (hit?" · "+value+" "+r.damage+(bonus?" + "+bonus+" некротического":""):"")});
+  }
+  return {hits,pass:!hits.some(h=>h.hit),text:hits.map(h=>h.text).join(" / ")};
+}
+async function calculate(msg,p,modes) {
+  const {src,targets}=await context(p,msg.author),r=p.rules.combat;
+  p.source=src.name;p.targets=targets.map(ref);
+  if (!gm() || state(msg)) return;
+  if (r.seconds && !p.trigger) p.previous=cards().concentrationIds(src.actor);
+  if (r.attack && (!Array.isArray(p.shots) || p.shots.length!==r.rays+(p.level-r.base)*(r.extra??0) ||
+      p.shots.some(s=>!targets.some(t=>t.uuid===s.target)))) fail("Проверьте распределение атак.");
+  if (!r.attack && r.damage && (!r.teleport || p.moves===null)) {
+    if (msg.rolls[0]?.total!==p.value || !integer(p.value,0,1000)) fail("Проверьте бросок урона.");
+  }
+  p.results=[];
+  for (const [i,t] of targets.entries()) {
+    if (r.attack) {p.results.push(attackResult(src,t,p,msg.rolls));continue;}
+    if (r.teleport && p.moves) {p.results.push({text:"Перенос",amount:0});continue;}
+    if (r.minInt && t.actor.system.abilities.int.value<r.minInt) {
+      p.results.push({text:"Иммунитет",pass:true,amount:0});continue;
+    }
+    if (r.autoImmune && t.actor.system.traits?.ci?.value?.has(r.autoImmune)) {
+      p.results.push(outcome(p,p.dc,"Автоуспех"));continue;
+    }
+    if (r.save) {
+      const mode=modes[i]??"normal",user=cards().saves.owner(t.actor);
+      if (!integer(p.dc,1,100)) fail("Нет СЛ.");
+      if (["str","dex"].includes(r.save) && ["stunned","paralyzed","unconscious","petrified"].some(k=>t.actor.statuses.has(k))) {
+        p.results.push(outcome(p,null,"Автопровал"));continue;
+      }
+      if (user) {
+        const waiting={kind:"combat",index:i,user:user.id,token:t.uuid,actor:t.actor.uuid,ability:r.save,dc:p.dc,mode};
+        p.results.push({waiting,text:"Ждём · "+user.name});continue;
+      }
+      const die=await cards().saves.roll(t.actor,r.save,p.dc,mode);
+      if (!die) return;
+      p.results.push(outcome(p,die.total,cards().saves.labels[mode]));continue;
+    }
+    p.results.push(outcome(p,null));
+  }
+  if (!gm() || state(msg)) return;
+  await msg.setFlag(scope,"spellState","Результаты в отдельной карточке");
+  const result=await send(p);
+  for (const v of p.results) if (v.waiting) await cards().saves.ask(result,v.waiting,r.name,p.targets[v.waiting.index].name);
+}
+Hooks.on("renderChatMessageHTML",function renderCombat(msg,html){
+  if (!gm() || !flag(msg)) return;
+  const p=clone(flag(msg)),r=validateRule(p);
+  if (!msg.author?.isGM && p.trigger) return;
+  const root=html.querySelector(".message-content")??html;
+  if (root.querySelector(".combat-spells")) return;
+  const panel=document.createElement("section");panel.className="combat-spells";root.append(panel);
+  const line=text=>{const el=document.createElement("div");el.textContent=text;panel.append(el);return el;};
+  if (state(msg)) {
+    line(state(msg));
+    if (state(msg)==="Подтверждено" && msg.author?.isGM && r.move && !p.trigger) {
+      const button=document.createElement("button");button.type="button";button.textContent="Нарушена граница";
+      button.onclick=()=>once("boundary/"+msg.id,async()=>{
+        const t=await resolve(p.targets[0].uuid);
+        const e=t?.actor?.effects.find(x=>flag(x)?.cast===msg.id);
+        if (!e) fail("Эффект закончился.");
+        await trigger(e,t,r.move);
+      });
+      panel.append(button);
+    }
+    return;
+  }
+  const controls=[],checks=[];
+  const button=(label,fn)=>{
+    const b=document.createElement("button");b.type="button";b.textContent=label;panel.append(b);
+    b.onclick=event=>{event.preventDefault();event.stopPropagation();return once("msg/"+msg.id,async()=>{if (gm() && !state(msg)) await fn();});};
+  };
+  if (p.results && !msg.author?.isGM) return;
+  if (!p.results && r.radius && !r.zone && foundry.utils.fromUuidSync(p.src)?.parent!==canvas.scene) {
+    line("Откройте сцену заклинателя для расчёта области.");
+    button("Обновить",()=>{panel.remove();renderCombat(msg,html);});
+    return;
+  }
+  if (!p.results && r.radius && !r.zone) {
+    const src=foundry.utils.fromUuidSync(p.src);
+    if (src?.parent===canvas.scene) p.targets=areaTargets(src,p).map(ref);
+  }
+  for (const [i,t] of p.targets.entries()) {
+    const v=p.results?.[i], el=line(t.name+(v?" · "+v.text:""));
+    if (!p.results && r.save) {
+      const select=document.createElement("select");
+      for (const [id,label] of Object.entries(cards().saves.labels)) select.add(new Option(label,id));
+      el.append(select);controls.push(select);
+    } else if (p.results && !r.teleport && !r.zone) {
+      const check=document.createElement("input");check.type="checkbox";check.checked=true;
+      el.prepend(check);checks[i]=check;
+    }
+  }
+  if (!p.results && r.radius && !r.zone) button("Обновить цели",()=>{panel.remove();renderCombat(msg,html);});
+  if (!p.results) button(r.save?"Бросить спасброски":"Проверить",()=>calculate(msg,p,controls.map(s=>s.value)));
+  else if (!p.results.some(v=>v.waiting)) button("Подтвердить применение",()=>once("cast/"+p.actor,()=>confirm(msg,p,checks.map(c=>c.checked))));
+  button("Отклонить",async()=>{await msg.setFlag(scope,"spellState","Отклонено");if(p.results) await cards().saves.cancel(msg);});
+});
+async function confirm(msg,p,checks) {
+  if (!gm() || state(msg) || !msg.author?.isGM || p.results.some(v=>v.waiting)) return;
+  const priorMoves=JSON.stringify(p.moves);
+  const {src,targets,cost,link}=await context(p,msg.author),r=p.rules.combat;
+  if (priorMoves!==JSON.stringify(p.moves)) fail("Место назначения изменилось.");
+  if (!p.trigger && r.seconds && p.previous!==cards().concentrationIds(src.actor)) fail("Концентрация изменилась.");
+  if (!gm() || state(msg)) return;
+  await msg.setFlag(scope,"spellState","Применение начато. При ошибке сверить вручную.");
+  p.cast=msg.id;
+  let anchor=null;
+  if (!p.trigger) {
+    if (r.seconds) {
+      const previous=src.actor.effects.filter(e=>e.statuses.has("concentrating") || cards().meta(e)?.anchor);
+      if (!r.onlyFailure || p.results.some((v,i)=>!v.pass && checks[i]!==false)) {
+        anchor=await cards().concentrate(p,src,targets.length?targets:[src],cost.activity);
+      }
+      for (const e of previous) if (src.actor.effects.get(e.id)) await cards().endConcentration(e);
+    }
+    try {await cards().payItem(p,src,cost);} catch(e){if(anchor) await cards().endConcentration(anchor);throw e;}
+    await cards().expireOnUse(src.actor,"1Spell");
+  }
+  if (r.zone) {
+    try {await zone(src,p,anchor);}
+    catch(error) {if (anchor) await cards().endConcentration(anchor);throw error;}
+  }
+  else if (r.teleport && p.moves) {
+    for (const t of targets) visual(r.fx[0],t.object,null,t.width*1.7);
+    await src.parent.updateEmbeddedDocuments("Token",p.moves,{animate:false,teleport:true});
+    for (const t of targets) visual(r.fx[1],t.object,null,t.width*1.7);
+  } else {
+    if (r.radius) {
+      if (r.fx[1]) visual(r.fx[1],src.object,p.point);
+      visual(r.fx[0],p.point,null,diameter(src.parent,r)/src.parent.grid.size);
+    }
+    for (const [i,t] of targets.entries()) {
+      if (checks[i]===false) continue;
+      const v=p.results[i],a=t.actor;
+      if (v.hits) {
+        for (const [j,h] of v.hits.entries()) {
+          visual(r.fx[0],src.object,t.object,1,null,!h.hit,j*250);
+          if (h.hit) {
+            await damage(a,h.value,r.damage);
+            if (h.bonus && cards().hexOn(src,t)) await cards().bonus(src,t,h.bonus);
+          }
+        }
+      } else {
+        if (!r.radius && !t.hidden) visual(r.fx[0],r.beam?src.object:t.object,r.beam?t.object:null,t.width*1.6);
+        if (v.amount) await damage(a,v.amount,r.damage);
+      }
+      if (p.trigger && (r.endAlways || (v.pass && r.endSave))) {
+        if (cards().meta(link)?.anchor) await cards().endConcentration(link);
+        else if (flag(link)?.link && (r.endAlways || r.endsCast)) {
+          const e=await resolve(flag(link).link);if (e) await cards().endConcentration(e);
+        } else await link.delete();
+      }
+      if (!v.pass && r.effect && !r.teleport) await applyEffect(src,t,p,anchor??link);
+    }
+  }
+  await msg.setFlag(scope,"spellState","Подтверждено");
+}
+async function damage(a,value,type) {
+  if (value>0) await a.applyDamage([{value,type,properties:new Set(["mgc"])}]);
+}
+function visual(file,at,to,size=1,loop=null,miss=false,delay=0) {
+  if (!file || !at || !globalThis.Sequence || !kit().has(file)) return;
+  try {
+    let v=new Sequence().effect().file(file).atLocation(at).delay(delay);
+    if (to) v=v.stretchTo(to).missed(miss);
+    else v=v.size(size,{gridUnits:true});
+    if (loop) {if (at.document) v=v.attachTo(at);v=v.persist().name(loop);}
+    v.play().catch(warn);
+  } catch(e){console.warn("gm-hub/combatSpells | FX",e);}
+}
+
+function changes(r) {
+  const list=[];
+  const add=(key,value,type="add")=>list.push({key,value:String(value),type,priority:20});
+  if (r.ac) add("system.attributes.ac.bonus",Number(r.ac));
+  if (r.armor) add("system.attributes.ac.calc","mage","override");
+  if (r.noReaction) add("flags.bg3-hud.bonus.reaction",-1);
+  if (r.speed!=null) for (const k of ["walk","climb","fly","swim","burrow"])
+    add("system.attributes.movement."+k,Number(r.speed),"multiply");
+  if (r.actionBonus) add("flags.bg3-hud.bonus.action",Number(r.actionBonus));
+  if (r.dexAdv) add("flags.midi-qol.advantage.ability.save.dex",1,"override");
+  if (r.exhaust) for (const k of ["action","bonus","movement"]) add("flags.bg3-hud.cap."+k,0,"override");
+  return list;
+}
+async function applyEffect(src,t,p,anchor) {
+  const r=p.rules.combat,a=t.actor,img=src.actor.items.get(p.itemId)?.img??"icons/svg/aura.svg";
+  const opts={};
+  if (anchor) Object.assign(opts,{concentration:src.actor,concentrationEffectId:anchor.id});
+  if (r.until) Object.assign(opts,{expire:{source:r.targetTurn?t:src,on:r.until},seconds:r.timeout});
+  if (r.light) opts.restore=[{uuid:t.uuid,changes:{"light.bright":t.light?.bright??0,"light.dim":t.light?.dim??0}}];
+  if (r.after) {
+    opts.onEnd={effects:[{name:String(r.after.name),img,system:{changes:changes(r.after)},
+      flags:{[scope]:{durTemplate:{expire:{self:true,on:"turnEnd"},seconds:r.after.timeout}}}}]};
+  }
+  if (r.see) {
+    const modes=clone(t.detectionModes??[]);
+    opts.restore=[{uuid:t.uuid,changes:{detectionModes:modes}}];
+  }
+  const old=a.effects.filter(e=>flag(e)?.effect && flag(e).name===r.name && !e.disabled);
+  for (const e of old) await e.delete();
+  const loop="combat-"+foundry.utils.randomID();
+  if (r.loop) opts.anims=[loop];
+  if (r.outro) opts.outro={tokenUuid:t.uuid,files:r.fx.slice(2),random:true,attach:true,scale:1.6};
+  const info={effect:true,cast:p.cast,name:r.name,src:src.uuid,target:t.uuid,itemId:p.itemId,link:anchor?.uuid??null,
+    level:p.level,dc:p.dc??kit().spellDC(src.actor),r,until:r.time?game.time.worldTime+r.time:null};
+  const data={name:r.name,img,origin:anchor?.uuid??src.actor.items.get(p.itemId)?.uuid,
+    statuses:r.condition?[r.condition]:[],system:{changes:changes(r)},flags:{[scope]:{[key]:info}}};
+  if (r.time) data.duration={seconds:r.time,startTime:game.time.worldTime};
+  const [created]=await a.createEmbeddedDocuments("ActiveEffect",[GMHub.lib("durations").link(data,opts)]);
+  if (!created) return;
+  if (r.light) await t.update({"light.bright":r.light,"light.dim":r.light*2});
+  if (r.see) {
+    const modes=clone(t.detectionModes??[]).filter(m=>m.id!=="seeInvisibility");
+    await t.update({detectionModes:[...modes,{id:"seeInvisibility",range:r.see,enabled:true}]});
+  }
+  if (r.track) await reportPosition(info,t);
+  if (r.loop && !t.hidden) visual(r.fx[1],t.object,null,t.width*1.6,loop);
+}
+async function terrain(region,r) {
+  // У разных сборок v14 набор действий и ключи сложности задаёт система.
+  try {
+    const entry=Object.entries(globalThis.CONFIG?.RegionBehavior?.dataModels??{})
+      .find(([id,model])=>id==="modifyMovementCost" || model.name==="ModifyMovementCostRegionBehaviorType");
+    if (!entry) throw Error("Нет поведения стоимости движения");
+    const [type,model]=entry,fields=model.schema.fields;
+    const system={};
+    if (fields.multiplier) system.multiplier=r.terrain;
+    else if (fields.difficulty && fields.difficulty.constructor.name==="NumberField") system.difficulty=r.terrain-1;
+    else throw Error("Неизвестный формат сложности местности");
+    await region.createEmbeddedDocuments("RegionBehavior",[{name:r.name,type,system}]);
+  } catch(e) {console.warn("gm-hub/combatSpells | terrain",e);ui.notifications.warn(r.name+" · учитывайте труднопроходимую местность вручную.");}
+}
+async function zone(src,p,anchor) {
+  const r=p.rules.combat,s=src.parent,{x,y}=p.point,rad=diameter(s,r)/2;
+  const info={zone:true,r,src:src.uuid,level:p.level,dc:p.dc,itemId:p.itemId,point:p.point};
+  await anchor.update({["flags."+scope+"."+key]:info});
+  const flags={[scope]:{combatLink:anchor.uuid}};
+  const shape=r.square?{type:"rectangle",x:x-rad,y:y-rad,width:2*rad,height:2*rad,rotation:0}:
+    {type:"circle",x,y,radius:rad};
+  const region=(await s.createEmbeddedDocuments("Region",[{name:r.name,color:r.color,shapes:[shape],flags}]))[0];
+  if (r.terrain && region) await terrain(region,r);
+  if (r.dark) await s.createEmbeddedDocuments("AmbientLight",[{x:Math.round(x),y:Math.round(y),walls:true,
+    config:{negative:true,bright:r.radius,dim:0},flags}]);
+  visual(r.fx[0],p.point,null,rad*2/s.grid.size,"combat-"+anchor.uuid);
+  if (r.blind) for (const t of s.tokens) if (t.actor) await syncBlind(anchor,t,info);
+
+}
+async function reportPosition(info,t) {
+  const src=await resolve(info.src);
+  if (!src?.actor) return;
+  const point=center(t);
+  const label=canvas.scene===t.parent?canvas.grid.getOffset(point):null;
+  await ChatMessage.create({whisper:game.users.filter(u=>u.isGM || src.actor.testUserPermission(u,"OWNER")).map(u=>u.id),
+    content:"<b>"+esc(info.name)+"</b> · "+esc(t.name)+" · "+esc(t.parent.name)+
+      (label?" · ряд "+(label.i+1)+", столбец "+(label.j+1):" · "+Math.round(point.x)+", "+Math.round(point.y))});
+}
+async function syncBlind(e,t,f) {
+  const d=t.parent.grid.size, c=center(t);
+  const fits=Math.hypot(Math.abs(c.x-f.point.x)+t.width*d/2,Math.abs(c.y-f.point.y)+t.height*d/2)<=diameter(t.parent,f.r)/2;
+  const old=t.actor.effects.find(x=>x.flags?.[scope]?.zoneBlind===e.uuid);
+  if (!fits && old) return old.delete();
+  if (!fits || old) return;
+  const src=await resolve(f.src);
+  if (!src?.actor) return;
+  const data=GMHub.lib("durations").link({name:f.r.name,img:src.actor.items.get(f.itemId)?.img,statuses:["blinded"],
+    flags:{[scope]:{zoneBlind:e.uuid}}},{concentration:src.actor,concentrationEffectId:e.id});
+  await t.actor.createEmbeddedDocuments("ActiveEffect",[data]);
+}
+async function removeZone(e) {
+  for (const scene of game.scenes) for (const [type,list] of [["Region",scene.regions],["AmbientLight",scene.lights]]) {
+    const ids=list.filter(d=>d.flags?.[scope]?.combatLink===e.uuid).map(d=>d.id);
+    if (ids.length) await scene.deleteEmbeddedDocuments(type,ids);
+  }
+  await globalThis.Sequencer?.EffectManager?.endEffects({name:"combat-"+e.uuid});
+}
+Hooks.on("deleteActiveEffect",e=>{if(gm() && flag(e)?.zone) removeZone(e).catch(warn);});
+async function trigger(e,t,spec) {
+  const info=flag(e);
+  if (!info || !spec || !gm() || !t?.actor) return;
+  const src=await resolve(info.src);
+  if (!src?.actor) return;
+  const roll=spec.roll && /^\d{1,2}d(4|6|8|10|12)$/.test(spec.roll)?await new Roll(spec.roll).evaluate():null;
+  const r={name:info.r.name,base:info.r.base,hint:spec.hint??info.r.hint,save:null,seconds:0,limit:1,
+    range:0,action:"action",color:info.r.color,fx:info.r.fx.slice(-1),...spec};
+  const p={id:"combat",rules:{combat:r},trigger:true,link:e.uuid,src:src.uuid,actor:src.actor.uuid,
+    itemId:info.itemId,source:src.name,tag:"Продолжение · без расхода",level:info.level,targets:[ref(t)],
+    turn:cards().turn(),value:roll?.total??0,dc:info.dc,lines:[roll?roll.formula+" = "+roll.total:"",r.save?r.save+" · СЛ "+info.dc:""]};
+  await send(p,roll?[roll]:[]);
+}
+function* effects(scene) {
+  const seen=new Set();
+  for (const t of scene.tokens) for (const e of t.actor?.effects??[]) {
+    if (e.disabled || seen.has(e.uuid) || !flag(e)) continue;
+    seen.add(e.uuid);yield e;
+  }
+}
+async function pulse(t,phase) {
+  if (!gm() || !t?.actor) return;
+  for (const e of effects(t.parent)) {
+    const f=flag(e),r=f.r;
+    if (f.effect && f.target===t.uuid && phase==="end") await trigger(e,t,r.repeat);
+    if (!f.zone || !inside(t,f.point,r)) continue;
+    const caught=t.actor.effects.find(v=>flag(v)?.link===e.uuid && !v.disabled);
+    if (phase==="start" && caught && r.trapped) await trigger(e,t,r.trapped);
+    else if (!caught || !r.trapped) await trigger(e,t,r[phase]);
+  }
+}
+const turns=new Map();
+function remember(c){turns.set(c.id,{key:c.round+"/"+c.turn,token:c.combatant?.token});}
+Hooks.on("updateCombat",(c,delta)=>{
+  if (!c.started || !("turn" in delta || "round" in delta)) return;
+  const last=turns.get(c.id);remember(c);
+  if (!gm() || last?.key===turns.get(c.id).key) return;
+  pulse(last?.token??c.combatants.get(c.previous?.combatantId)?.token,"end").catch(warn);
+  pulse(c.combatant?.token,"start").catch(warn);
+});
+Hooks.on("deleteCombat",c=>turns.delete(c.id));
+const positions=new Map(),entries=new Map();
+function rememberPosition(t){positions.set(t.uuid,{x:t.x,y:t.y});}
+Hooks.on("createToken",rememberPosition);
+Hooks.on("deleteToken",t=>positions.delete(t.uuid));
+Hooks.on("preUpdateToken",(t,d)=>{
+  if ("x" in d || "y" in d) positions.set(t.uuid,{x:t.x,y:t.y});
+});
+Hooks.on("updateToken",(t,d)=>{
+  if (!gm() || !t.actor || !("x" in d || "y" in d)) return;
+  const old=positions.get(t.uuid);
+  rememberPosition(t);
+  for (const e of effects(t.parent)) {
+    const f=flag(e),r=f.r;
+    if (f.zone && r.blind) syncBlind(e,t,f).catch(warn);
+    if (f.effect && f.target===t.uuid && r.track) reportPosition(f,t).catch(warn);
+    if (f.effect && f.target===t.uuid && r.move) trigger(e,t,r.move).catch(warn);
+    if (!f.zone || !r.enter || !inside(t,f.point,r)) continue;
+    const id=e.uuid+t.uuid,now=cards().turn();
+    if (now && entries.get(id)===now || t.actor.effects.some(x=>flag(x)?.link===e.uuid)) continue;
+    if (old && inside({...old,width:t.width,height:t.height,parent:t.parent},f.point,r)) continue;
+    entries.set(id,now);trigger(e,t,r.enter).catch(warn);
+  }
+});
+async function expire() {
+  if (!gm()) return;
+  for (const s of game.scenes) for (const e of effects(s)) {
+    const f=flag(e);
+    if (f.until && f.until<=game.time.worldTime) await e.delete();
+  }
+}
+async function recoverZones() {
+  if (!gm()) return;
+  const links=new Set();
+  for (const scene of game.scenes) for (const list of [scene.regions,scene.lights])
+    for (const doc of list??[]) if (doc.flags?.[scope]?.combatLink) links.add(doc.flags[scope].combatLink);
+  for (const uuid of links) if (!await resolve(uuid)) await removeZone({uuid});
+}
+Hooks.on("updateWorldTime",()=>expire().catch(warn));
+Hooks.on("updateItem",item=>{
+  if (!gm() || !item.actor || !armored(item.actor)) return;
+  for (const e of item.actor.effects) if (flag(e)?.r?.armor) e.delete().catch(warn);
+});
+
+function modifiers(a) {
+  return Array.from(a?.effects??[]).filter(e=>!e.disabled && !e.isSuppressed && flag(e)?.effect);
+}
+function penalty(a,kind) {
+  return modifiers(a).map(e=>flag(e).r[kind]).filter(d=>/^1d(4|6|8|10|12)$/.test(d)).map(d=>" - "+d).join("");
+}
+for (const [hook,kind] of [["Attack","attackPenalty"],["AbilityCheck","checkPenalty"],["Skill","checkPenalty"],["SavingThrow","savePenalty"]]) {
+  Hooks.on("dnd5e.preRoll"+hook,c=>{
+    const a=c.subject?.actor??c.subject,roll=c.rolls?.[0];
+    if (!roll?.parts) return;
+    const value=penalty(a,kind)+(kind==="savePenalty" && (c.concentration || c.isConcentration)?penalty(a,"focusPenalty"):"");
+    if (value) roll.parts.push("0"+value);
+  });
+}
+Hooks.on("dnd5e.rollSavingThrow",(rolls,c)=>{
+  if (!rolls?.length) return;
+  const a=c.subject?.actor??c.subject;
+  for (const e of modifiers(a)) if (flag(e).r.onceSave && e.isOwner) e.delete().catch(warn);
+});
+Hooks.on("dnd5e.preCalculateDamage",(a,damages,options)=>{
+  if (!Array.isArray(damages)) return;
+  for (const e of modifiers(a)) {
+    const types=flag(e).r.weaponResistance;
+    if (!Array.isArray(types)) continue;
+    const subject=options?.subject??options?.originatingMessage?.activity??options?.originatingMessage?.item;
+    const weapon=subject?.item?.type==="weapon" || subject?.type==="weapon" || ["mwak","rwak"].includes(subject?.actionType);
+    for (const d of damages) if (types.includes(d.type) && !a.system.traits?.dr?.value?.has(d.type) &&
+      (weapon || d.properties?.has?.("weapon"))) d.value=Math.floor(d.value/2);
+  }
+});
+GMHub.register({name:"combatSpells",local:{send,acceptSave,center,feet,penalty,armored},
+  onReady(){for (const c of game.combats) remember(c);for(const s of game.scenes) for(const t of s.tokens) rememberPosition(t);recoverZones().catch(warn);expire().catch(warn);}});
