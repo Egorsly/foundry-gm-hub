@@ -274,6 +274,7 @@ async function apply(messageId, root = null) {
     await msg.update({"flags.gm-hub.startedApply":{gm:game.user.id,at:Date.now()}});
     if (use) {
       await spells.payItem(use,srcTokenDoc);
+      await spells.expireOnUse(srcTokenDoc.actor,"1Attack","1Spell");
       if (allMissed) report.push("Все лучи прошли мимо");
     }
     const step=stepJournal(msg);

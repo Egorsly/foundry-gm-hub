@@ -1,8 +1,8 @@
-import { installSlowVisuals } from "./slow-visuals.js?v=3.0.0";
-import { createSaveRequests } from "./save-requests.js?v=3.0.0";
-// GM Hub 3.0.0 · PHB 2014 · запрос игрока → расчёт ГМа → отдельное подтверждение.
+import { installSlowVisuals } from "./slow-visuals.js?v=3.0.1";
+import { createSaveRequests } from "./save-requests.js?v=3.0.1";
+// GM Hub 3.0.1 · PHB 2014 · запрос игрока → расчёт ГМа → отдельное подтверждение.
 import GMHub from "../core.js";
-import { animate, loopName } from "./spell-fx.js?v=3.0.0";
+import { animate, loopName } from "./spell-fx.js?v=3.0.1";
 
 const scope = "gm-hub", key = "spellCard";
 const kit = () => GMHub.lib("kit"), durations = () => GMHub.lib("durations");
@@ -35,7 +35,8 @@ function rule(p,id=p.id) {
         !integer(r.dice[1],2,100) || !integer(r.dice[2],0,20))) ||
       (["hold","invisible"].includes(id) && !tag(r.status)) ||
       (id==="protect" && (!list(r.types) || !list(r.block))) ||
-      (id==="invisible" && !number(r.alpha,0,1)) ||
+      (r.specialDuration!=null && (id!=="invisible" || !Array.isArray(r.specialDuration) ||
+       !r.specialDuration.every(k=>["1Attack","1Spell"].includes(k)))) ||
       (id==="fire" && (!number(r.dim,0,500) || !/^#[a-f0-9]{6}$/i.test(r.color))) ||
       (["slow","fire"].includes(id) && !number(r.side,1,1000)) ||
       (id==="slow" && (!number(r.speed,0,10) || !ability(r.penaltyAbility) ||
@@ -142,11 +143,11 @@ function frame(p) {
     "</section>";
 }
 function summary(p) {
-  const {name,save,seconds,hint,range,limit,side,alpha,damage,dim,ac,speed}=rule(p);
+  const {name,save,seconds,hint,range,limit,side,damage,dim,ac,speed}=rule(p);
   const details=[
     range!=null && range+" фт",side && "Куб "+side+" фт",
     limit && "Целей до "+(limit+(p.level-rule(p).base)*(rule(p).extraTargets??0)),
-    alpha!=null && "α "+alpha,damage,dim!=null && "Свет "+dim+" фт",
+    damage,dim!=null && "Свет "+dim+" фт",
     ac!=null && "КД "+ac,speed!=null && "Скорость ×"+speed
   ].filter(Boolean).map(esc).join(" · ");
   const title=p.repeat?"Повторный спас · ":p.revert?"Возврат облика · ":"";
@@ -530,6 +531,7 @@ async function confirmSpell(msg,p,selected) {
         throw error;
       }
     } else await payItem(p,src,cost);
+    if (!p.anchor) await expireOnUse(src.actor,"1Spell");
     // Область показываем один раз даже при успешных спасах всех целей.
     const square=p.id==="slow" && p.slowCenter;
     if (square && gm()) animate(p,src,src,{},anchor);
@@ -554,6 +556,7 @@ async function endConcentration(effect) {
 async function concentrate(p,src,targets,activity) {
   const a=src.actor;
   const spell={rules:p.rules,started:game.time.worldTime,seconds:duration(p),anchor:p.id,src:p.src,level:p.level,ability:p.ability,target:targets[0].uuid};
+  if (p.id==="invisible") spell.members=targets.map(t=>t.uuid);
   if (activity) {
     const units=spell.seconds%3600===0?"hours":spell.seconds%60===0?"minutes":"seconds";
     const effect=await a.beginConcentrating(activity,{
@@ -620,20 +623,21 @@ async function applyOne(p,src,t,r,anchor,beast) {
   const opts={concentration:src.actor,concentrationEffectId:anchor.id};
   if (["protect","hold","hex","fire"].includes(id)) opts.anims=[loopName(t,anchor)];
   const lit=a.effects.some(e=>meta(e)?.id==="fire" && !e.disabled);
-  if (id==="invisible") opts.restore=[{uuid:t.uuid,changes:{alpha:t.alpha}}];
   if (id==="fire") opts.restore=[{uuid:t.uuid,changes:{"light.dim":t.light.dim,"light.color":t.light.color}}];
-  const spell={id,rules:p.rules,alpha:t.alpha,ability:p.ability??null,src:p.src,link:anchor.uuid,dc:p.dc??null,target:t.uuid,level:p.level};
+  const spell={id,rules:p.rules,ability:p.ability??null,src:p.src,link:anchor.uuid,dc:p.dc??null,target:t.uuid,level:p.level};
   // Берём картинку с предмета заклинателя на стороне ГМа.
   const itemImg=src.actor.items?.get(p.itemId)?.img;
+  const flags={[scope]:{spell}};
+  const specialDuration=rule(p,id).specialDuration;
+  if (specialDuration?.length) flags.dae={specialDuration};
   const data=durations().link({
     name:rule(p,id).name+(id==="hex"?" · "+abilities[p.ability]:""),origin:anchor.uuid,
     img:itemImg || (({hold:"icons/svg/paralysis.svg",invisible:"icons/svg/invisible.svg",slow:"modules/gm-hub/icons/slow.svg"})[id]??"icons/svg/aura.svg"),
     statuses:rule(p,id).status && (id!=="invisible" || !lit)?[rule(p,id).status]:[],
-    system:{changes:changes(id,p)},flags:{[scope]:{spell}}
+    system:{changes:changes(id,p)},flags
   },opts);
   const [e]=await a.createEmbeddedDocuments("ActiveEffect",[data]);
   if (!e) fail("Не удалось создать эффект.");
-  if (id==="invisible" && !lit) await t.update({alpha:rule(p).alpha});
   if (id==="fire") {
     await t.update({"light.dim":Math.max(rule(p).dim,t.light.dim),"light.color":rule(p).color});
     await syncVisibility(a,true);
@@ -744,7 +748,7 @@ Hooks.on("updateCombat",(c,changes)=>{
 Hooks.on("deleteCombat",c=>turns.delete(c.id));
 Hooks.on("updateWorldTime",()=>single("sweep",sweep));
 GMHub.register({
-  name:"spellCards",local:{saves,cast,slowArea,itemCast,itemCost,payItem,turn,slot,choose,spellSlots,formula,duration,save,draft,post,hexOn,bonus,meta,abilities},
+  name:"spellCards",local:{saves,expireOnUse,cast,slowArea,itemCast,itemCost,payItem,turn,slot,choose,spellSlots,formula,duration,save,draft,post,hexOn,bonus,meta,abilities},
   onReady:()=>{
     installSlowVisuals(animate);
     saves.recover();
@@ -811,16 +815,42 @@ for (const hook of ["dnd5e.preRollAbilityCheck","dnd5e.preRollSkill"]) Hooks.on(
     for (const roll of config.rolls??[]) (roll.options??={}).disadvantage=true;
 });
 
+// Для штатных применений сроки обрабатывает DAE. Item Macro с preItemRoll
+// останавливает workflow, поэтому учитываем его только при подтверждении ГМа.
+async function expireOnUse(actor,...events) {
+  if (!gm() || !actor) return;
+  for (const effect of [...actor.effects]) {
+    const m=meta(effect);
+    if (m?.id!=="invisible" || effect.disabled || effect.isSuppressed) continue;
+    const triggers=m.rules?.[m.id]?.specialDuration;
+    if (events.some(event=>triggers?.includes(event)) && actor.effects.get(effect.id))
+      await effect.delete();
+  }
+}
+
+async function releaseIfLast(link) {
+  const anchor=await resolve(link);
+  const state=meta(anchor);
+  if (state?.anchor!=="invisible" || !state.members) return;
+  for (const uuid of state.members) {
+    const token=await resolve(uuid);
+    if (token?.actor?.effects.some(e=>meta(e)?.link===link)) return;
+  }
+  if (gm()) await endConcentration(anchor);
+}
+
 async function syncVisibility(a,lit) {
   for (const e of a.effects) {
     if (meta(e)?.id!=="invisible" || e.disabled) continue;
-    const token=await resolve(meta(e).target);
     await e.update({statuses:lit?[]:[rule(meta(e)).status]});
-    if (token) await token.update({alpha:lit?meta(e).alpha:rule(meta(e)).alpha});
   }
 }
 Hooks.on("deleteActiveEffect",e=>{
-  if (!gm() || meta(e)?.id!=="fire") return;
+  if (!gm()) return;
+  const m=meta(e);
+  if (m?.id==="invisible" && m.link)
+    return single("release/"+m.link,()=>releaseIfLast(m.link));
+  if (m?.id!=="fire") return;
   if (!e.parent.effects.some(x=>x.id!==e.id && !x.disabled && meta(x)?.id==="fire"))
     syncVisibility(e.parent,false).catch(warn);
 });
