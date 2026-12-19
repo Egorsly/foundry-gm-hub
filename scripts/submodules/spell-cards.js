@@ -1,8 +1,8 @@
-import { installSlowVisuals } from "./slow-visuals.js?v=3.0.6";
-import { createSaveRequests } from "./save-requests.js?v=3.0.6";
-// GM Hub 3.0.6 · PHB 2014 · запрос игрока → расчёт ГМа → отдельное подтверждение.
+import { installSlowVisuals } from "./slow-visuals.js?v=3.0.7";
+import { createSaveRequests } from "./save-requests.js?v=3.0.7";
+// GM Hub 3.0.7 · PHB 2014 · запрос игрока → расчёт ГМа → отдельное подтверждение.
 import GMHub from "../core.js";
-import { animate, loopName } from "./spell-fx.js?v=3.0.6";
+import { animate, loopName } from "./spell-fx.js?v=3.0.7";
 
 const scope = "gm-hub", key = "spellCard";
 const kit = () => GMHub.lib("kit"), durations = () => GMHub.lib("durations");
@@ -670,8 +670,6 @@ async function confirmSpell(msg,p,selected) {
   if (!gm()) fail("Активный ГМ сменился.");
   if (p.revert) {
     await restore(p);
-    const token=await resolve(p.targets[0].uuid);
-    animate(p,token,token,{},null);
   }
   else if (p.repeat) {
     if (selected[0]) await ctx.effect.delete();
@@ -850,15 +848,27 @@ async function restore(p) {
     const old=active(original.actor,"poly");
     if (old) await endConcentration(old);
   }
+  animate(p,original,original,{},null);
 }
 async function checkForm(t,amount=0) {
   const f=t?.getFlag(scope,"poly");
   if (!gm() || !f || !t.actor?.isPolymorphed) return;
   await single("poly/"+f.cast,async()=>{
-    if (f.message && game.messages.has(f.message)) return;
-    if (t.actor.system.attributes.hp.value>0 && await resolve(f.link)) return;
-    const msg=await send({id:"poly",src:f.src,actor:f.actor,source:f.source,rules:f.rules,level:f.level,revert:true,
-      cast:f.cast,fx:f.fx??[],overflow:amount,targets:[{uuid:t.uuid,actor:t.actor.uuid,name:t.name}],results:[{text:"Вернуть исходную форму",apply:true}]});
+    const pending=f.message && game.messages.has(f.message);
+    const down=t.actor.system.attributes.hp.value<=0;
+    const lost=!await resolve(f.link);
+    if (!down && !lost) return;
+    const p={id:"poly",src:f.src,actor:f.actor,source:f.source,rules:f.rules,level:f.level,revert:true,
+      cast:f.cast,fx:f.fx??[],overflow:amount,targets:[{uuid:t.uuid,actor:t.actor.uuid,name:t.name}],results:[{text:"Вернуть исходную форму",apply:true}]};
+    // Потеря концентрации завершает уже подтверждённое превращение.
+    // При 0 ОЗ сохраняем карточку для проверки переноса урона.
+    if (lost && !down && !amount && !f.overflow) {
+      if (gm() && t.parent===canvas.scene && t.getFlag(scope,"poly")?.cast===f.cast)
+        await restore(p);
+      return;
+    }
+    if (pending) return;
+    const msg=await send(p);
     await t.setFlag(scope,"poly.message",msg.id);
   });
 }
@@ -910,6 +920,10 @@ Hooks.on("updateCombat",(c,changes)=>{
   }
 });
 Hooks.on("deleteCombat",c=>turns.delete(c.id));
+Hooks.on("canvasReady",()=>{
+  if (!gm()) return;
+  for (const t of canvas.scene?.tokens??[]) if (t.getFlag(scope,"poly")) checkForm(t).catch(warn);
+});
 Hooks.on("updateWorldTime",()=>single("sweep",sweep));
 GMHub.register({
   name:"spellCards",local:{saves,onMarkedHit,areaFx,expireOnUse,cast,cubeArea,slowArea,itemCast,itemCost,payItem,turn,slot,choose,spellSlots,formula,duration,save,draft,post,hexOn,bonus,meta,abilities},
@@ -1040,6 +1054,11 @@ Hooks.on("updateActiveEffect",visibilityChanged);
 Hooks.on("deleteActiveEffect",e=>{
   if (!gm()) return;
   const m=meta(e);
+  if (m?.anchor==="poly" && m.target) {
+    return resolve(m.target).then(t=>{
+      if (t?.getFlag(scope,"poly")?.link===e.uuid) return checkForm(t);
+    }).catch(warn);
+  }
   if (m?.id==="invisible" && m.link)
     return single("release/"+m.link,()=>releaseIfLast(m.link));
   if (m?.id!=="fire") return;
