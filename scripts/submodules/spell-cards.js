@@ -1,8 +1,8 @@
-import { installSlowVisuals } from "./slow-visuals.js?v=3.0.4";
-import { createSaveRequests } from "./save-requests.js?v=3.0.4";
-// GM Hub 3.0.4 · PHB 2014 · запрос игрока → расчёт ГМа → отдельное подтверждение.
+import { installSlowVisuals } from "./slow-visuals.js?v=3.0.5";
+import { createSaveRequests } from "./save-requests.js?v=3.0.5";
+// GM Hub 3.0.5 · PHB 2014 · запрос игрока → расчёт ГМа → отдельное подтверждение.
 import GMHub from "../core.js";
-import { animate, loopName } from "./spell-fx.js?v=3.0.4";
+import { animate, loopName } from "./spell-fx.js?v=3.0.5";
 
 const scope = "gm-hub", key = "spellCard";
 const kit = () => GMHub.lib("kit"), durations = () => GMHub.lib("durations");
@@ -64,11 +64,14 @@ function choose(title,options) {
       {action:"cancel",label:"Отмена",callback:()=>null}]
   });
 }
-function validate(id,src,targets,level,rules) {
+function validate(id,src,targets,level,rules,center=null) {
   const r=rule({id,rules}), base=r.base, range=(r.range??Infinity)+(r.side??0);
   if (!Number.isInteger(level) || level<base || level>9) fail("Проверьте круг ячейки.");
   const max = (r.limit??Infinity)+(level-base)*(r.extraTargets??0);
-  if (!targets.length || targets.length>max || new Set(targets.map(t=>t.uuid)).size!==targets.length)
+  const cube=id==="fire" && center;
+  if (cube && (src.parent!==canvas.scene || !cubeArea(src,center,r).valid))
+    fail("Откройте сцену заклинателя и проверьте дальность куба.");
+  if ((!targets.length && !cube) || targets.length>max || new Set(targets.map(t=>t.uuid)).size!==targets.length)
     fail("Выберите допустимые цели"+(Number.isFinite(max)?" (до "+max+")":"")+".");
   for (const t of targets) {
     if (!src.actor || !t.actor || t.parent!==src.parent || src.parent!==canvas.scene)
@@ -212,7 +215,7 @@ function save(src,ability) {
   return {ability,dc};
 }
 function draft(id,src,targets,level,options={}) {
-  validate(id,src,targets,level,options.rules);
+  validate(id,src,targets,level,options.rules,options.center);
   return {id,rules:options.rules,level,ability:options.ability??null,crit:!!options.crit,
     anchor:options.anchor?.uuid??null,src:src.uuid,actor:src.actor.uuid,source:src.name,
     turn:turn(),targets:targets.map(t=>({uuid:t.uuid,actor:t.actor.uuid,name:t.name}))};
@@ -243,7 +246,7 @@ function frame(p) {
   return '<section style="border-left:4px solid '+color+';padding:6px 9px">'+
     '<div style="font-size:11px;letter-spacing:1px">'+esc(v.tag)+'</div>'+
     '<h3 style="margin:3px 0">'+esc(rule(p).name)+'</h3>'+
-    '<b>'+esc(p.source)+'</b> → '+p.targets.map(t=>esc(t.name)).join(", ")+
+    '<b>'+esc(p.source)+'</b> → '+(p.cubeCenter && !p.results?"область":p.targets.map(t=>esc(t.name)).join(", ")||"нет целей")+
     (p.anchor?" · без ячейки":" · круг "+esc(p.level))+
     (p.slotKey || p.auraSlot?"<br>"+(rule(p).action==="bonus"?"Бонусное действие":"Действие")+
       " · списать ячейку "+((p.slotKey??p.auraSlot)==="pact"?"договора":"заклинаний"):"")+
@@ -335,14 +338,35 @@ async function payItem(p,src,cost=itemCost(p,src)) {
     await a.update({["system.spells."+key+".value"]:pool.value-1});
   }
 }
-// Замедление. Центр, размеры и дальность рассчитываются по сетке сцены ГМа и игрока.
-function slowArea(src,point,r) {
+// Общая проверка дальности и геометрии квадратного шаблона.
+function cubeArea(src,point,r) {
   const {size,distance}=src.parent.grid;
   if (!(size>0 && distance>0) || !Number.isFinite(point?.x) || !Number.isFinite(point?.y))
-    fail("Проверьте сетку и положение шаблона Замедления.");
+    fail("Проверьте сетку и положение шаблона.");
   const radius=r.side/2*size/distance;
   const delta=t=>Math.max(Math.abs(t.x+t.width*size/2-point.x),Math.abs(t.y+t.height*size/2-point.y));
   return {radius,valid:delta(src)<=r.range*size/distance,contains:t=>t.parent===src.parent && delta(t)<=radius};
+}
+const slowArea=cubeArea; // Совместимость с установленными Slow.js.
+function cubeTargets(src,p) {
+  if (!gm() || !src?.actor || src.actor.uuid!==p.actor) fail("Проверьте заклинателя.");
+  const area=cubeArea(src,p.cubeCenter,rule(p));
+  if (!area.valid) fail("Центр куба вне дистанции. Разместите шаблон заново.");
+  const {size}=src.parent.grid;
+  // Для крупной цели достаточно центра одной занятой клетки по каждой оси.
+  function inside(start,span,center) {
+    const n=Math.max(1,Math.ceil(span)), step=span*size/n;
+    const i=Math.max(0,Math.min(n-1,Math.floor((center-start)/step)));
+    return Math.abs(start+(i+0.5)*step-center)<=area.radius;
+  }
+  return Array.from(src.parent.tokens.values()).filter(t=>t.actor &&
+    inside(t.x,t.width,p.cubeCenter.x) && inside(t.y,t.height,p.cubeCenter.y));
+}
+function gmCubeRequest(p) {
+  const src=foundry.utils.fromUuidSync(p.src);
+  const tokens=cubeTargets(src,p);
+  // Список существует только в локальной копии у ГМа. Исходный запрос виден его автору.
+  return {...p,targets:tokens.map(t=>({uuid:t.uuid,actor:t.actor.uuid,name:t.name}))};
 }
 function checkSlow(src,targets,point,r) {
   const area=slowArea(src,point,r);
@@ -375,8 +399,10 @@ async function itemCast(ctx,prepare) {
         level=await slot(name,base);
         if (!level) return null;
       }
-      const chosen=id==="slow" && area ? area.targets : targets;
-      const p=draft(id,src,chosen,level,{anchor,rules:meta(anchor)?.rules??ctx.rules});
+      const center=id==="fire" && area?.point ? {x:area.point.x,y:area.point.y}:null;
+      const chosen=center?[]:id==="slow" && area ? area.targets : targets;
+      const p=draft(id,src,chosen,level,{anchor,center,rules:meta(anchor)?.rules??ctx.rules});
+      if (center) p.cubeCenter=center;
       if (id==="slow" && area) {
         p.slowCenter={x:area.point.x,y:area.point.y};
         checkSlow(src,chosen,p.slowCenter,rule(p));
@@ -407,7 +433,12 @@ async function context(p) {
     if (effect?.disabled || meta(effect)?.id!==p.id || meta(effect)?.src!==p.src) fail("Состояние уже снято.");
     return {src,targets,effect};
   }
-  validate(p.id,src,targets,p.level,p.rules);
+  validate(p.id,src,targets,p.level,p.rules,p.cubeCenter);
+  if (p.id==="fire" && p.cubeCenter) {
+    const current=new Set(cubeTargets(src,p).map(t=>t.uuid));
+    if (targets.some(t=>!current.has(t.uuid)) || (!p.results && targets.length!==current.size))
+      fail("Цели в кубе изменились. Обновите список или разместите шаблон заново.");
+  }
   if (p.id==="slow" && p.slowCenter) checkSlow(src,targets,p.slowCenter,rule(p));
   itemCost(p,src);
   const anchor=p.anchor && await resolve(p.anchor);
@@ -520,14 +551,28 @@ async function calculate(p,modes=[]) {
 
 // Только результаты, созданные самим ГМом. Действия восстанавливаются при F5.
 function status(msg) { return msg.getFlag(scope,"spellState"); }
-Hooks.on("renderChatMessageHTML",(msg,html)=>{
-  const p=msg.getFlag(scope,key);
+Hooks.on("renderChatMessageHTML",function renderSpellCard(msg,html){
+  let p=msg.getFlag(scope,key);
   if (!p || !operations.has(p.id) || !p.rules?.[p.id] || !gm()) return;
   try { rule(p); } catch(error) { console.warn("gm-hub/spellCards | RULES",error); return; }
   const root=html[0]??html, box=root.querySelector(".message-content")??root;
   const ready=!!p.results && msg.author?.isGM;
   const panel=document.createElement("div");
   box.append(panel);
+  if (!ready && !status(msg) && p.id==="fire" && p.cubeCenter) {
+    try {
+      p=gmCubeRequest(p);
+      if (!p.targets.length) panel.append("В кубе нет существ.",document.createElement("br"));
+    } catch (error) {
+      panel.append(error.message);
+      button("Отклонить",()=>msg.setFlag(scope,"spellState","Отклонено"));
+      return;
+    }
+    button("Обновить список",()=>{
+      panel.remove();
+      renderSpellCard(msg,html);
+    });
+  }
   const checks=[], modes=[];
   if (!ready && !status(msg) && rule(p).save) for (const t of p.targets) {
     const row=document.createElement("label"), select=document.createElement("select");
@@ -573,7 +618,10 @@ Hooks.on("renderChatMessageHTML",(msg,html)=>{
     });
     return;
   }
-  button(ready?"Подтвердить применение":p.id==="poly"?"Согласие или спасбросок":rule(p).save?"Бросить":"Проверить цели",async()=>{
+  const emptyCube=p.cubeCenter && !p.targets.length;
+  const action=emptyCube?(ready?"Подтвердить расход":"Проверить область"):
+    ready?"Подтвердить применение":p.id==="poly"?"Согласие или спасбросок":rule(p).save?"Бросить":"Проверить цели";
+  button(action,async()=>{
     if (!ready) {
       if (p.revert || p.results) fail("Недопустимый запрос.");
       const copy=foundry.utils.deepClone(p);
@@ -651,7 +699,7 @@ async function confirmSpell(msg,p,selected) {
       if (!selected[i]) continue;
       if (!gm()) fail("Активный ГМ сменился.");
       await applyOne(p,src,t,p.results[i],anchor,ctx.beast);
-      if (!area) animate(p,src,t,p.results[i],anchor);
+      if (!area && !(p.cubeCenter && t.hidden)) animate(p,src,t,p.results[i],anchor);
     }
 
   }
@@ -860,7 +908,7 @@ Hooks.on("updateCombat",(c,changes)=>{
 Hooks.on("deleteCombat",c=>turns.delete(c.id));
 Hooks.on("updateWorldTime",()=>single("sweep",sweep));
 GMHub.register({
-  name:"spellCards",local:{saves,onMarkedHit,areaFx,expireOnUse,cast,slowArea,itemCast,itemCost,payItem,turn,slot,choose,spellSlots,formula,duration,save,draft,post,hexOn,bonus,meta,abilities},
+  name:"spellCards",local:{saves,onMarkedHit,areaFx,expireOnUse,cast,cubeArea,slowArea,itemCast,itemCost,payItem,turn,slot,choose,spellSlots,formula,duration,save,draft,post,hexOn,bonus,meta,abilities},
   onReady:()=>{
     installSlowVisuals(animate);
     saves.recover();

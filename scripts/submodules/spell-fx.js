@@ -72,7 +72,7 @@ export function animate(p,src,t,result,anchor) {
         f.file(file).atLocation({x,y}).anchor({x:0,y:0.5})
           .rotateTowards({x:endX,y:endY}).size({width:length,height:width});
       } else if (layer.glow) {
-        f.from(target).attachTo(target).filter("Glow",{color:clamp(layer.glow,0,0xffffff,0xffffff),distance:clamp(layer.glowDistance,1,100,1)})
+        f.from(target).attachTo(target,{bindVisibility:true}).filter("Glow",{color:clamp(layer.glow,0,0xffffff,0xffffff),distance:clamp(layer.glowDistance,1,100,1)})
           .filter("ColorMatrix",{brightness:clamp(layer.brightness,0,5,1)}).tint(clamp(layer.glow,0,0xffffff,0xffffff));
       } else {
         f.file(file);
