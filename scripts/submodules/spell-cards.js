@@ -1,8 +1,8 @@
-import { installSlowVisuals } from "./slow-visuals.js?v=3.0.5";
-import { createSaveRequests } from "./save-requests.js?v=3.0.5";
-// GM Hub 3.0.5 · PHB 2014 · запрос игрока → расчёт ГМа → отдельное подтверждение.
+import { installSlowVisuals } from "./slow-visuals.js?v=3.0.6";
+import { createSaveRequests } from "./save-requests.js?v=3.0.6";
+// GM Hub 3.0.6 · PHB 2014 · запрос игрока → расчёт ГМа → отдельное подтверждение.
 import GMHub from "../core.js";
-import { animate, loopName } from "./spell-fx.js?v=3.0.5";
+import { animate, loopName } from "./spell-fx.js?v=3.0.6";
 
 const scope = "gm-hub", key = "spellCard";
 const kit = () => GMHub.lib("kit"), durations = () => GMHub.lib("durations");
@@ -782,12 +782,13 @@ async function applyOne(p,src,t,r,anchor,beast) {
   }
   const opts={concentration:src.actor,concentrationEffectId:anchor.id};
   if (["protect","hold","hex","fire"].includes(id)) opts.anims=[loopName(t,anchor)];
-  const lit=a.effects.some(e=>meta(e)?.id==="fire" && !e.disabled);
+  const lit=isLit(a);
   if (id==="fire") opts.restore=[{uuid:t.uuid,changes:{"light.dim":t.light.dim,"light.color":t.light.color}}];
   const spell={id,rules:p.rules,ability:p.ability??null,src:p.src,link:anchor.uuid,dc:p.dc??null,target:t.uuid,level:p.level};
   // Берём картинку с предмета заклинателя на стороне ГМа.
   const itemImg=src.actor.items?.get(p.itemId)?.img;
   const flags={[scope]:{spell}};
+  if (id==="invisible" && lit) flags[scope].suppressedInvisible=rule(p,id).status;
   const specialDuration=rule(p,id).specialDuration;
   if (specialDuration?.length) flags.dae={specialDuration};
   const data=durations().link({
@@ -799,8 +800,8 @@ async function applyOne(p,src,t,r,anchor,beast) {
   const [e]=await a.createEmbeddedDocuments("ActiveEffect",[data]);
   if (!e) fail("Не удалось создать эффект.");
   if (id==="fire") {
+    await syncVisibility(a);
     await t.update({"light.dim":Math.max(rule(p).dim,t.light.dim),"light.color":rule(p).color});
-    await syncVisibility(a,true);
   }
 }
 async function bonus(src,t,total) {
@@ -883,9 +884,12 @@ function* actors() {
 }
 async function sweep() {
   if (!gm()) return;
-  for (const a of actors()) for (const e of a.effects) {
-    if (!meta(e)?.anchor) continue;
-    if (game.time.worldTime-meta(e).started>=meta(e).seconds) await endConcentration(e);
+  for (const a of actors()) {
+    if (a.effects.some(e=>meta(e)?.id==="fire" || suppressedStatus(e))) await syncVisibility(a).catch(warn);
+    for (const e of a.effects) {
+      if (!meta(e)?.anchor) continue;
+      if (game.time.worldTime-meta(e).started>=meta(e).seconds) await endConcentration(e);
+    }
   }
   for (const scene of game.scenes) for (const t of scene.tokens)
     if (t.getFlag(scope,"poly")) await checkForm(t);
@@ -999,18 +1003,45 @@ async function releaseIfLast(link) {
   if (gm()) await endConcentration(anchor);
 }
 
-async function syncVisibility(a,lit) {
-  for (const e of a.effects) {
-    if (meta(e)?.id!=="invisible" || e.disabled) continue;
-    await e.update({statuses:lit?[]:[rule(meta(e)).status]});
-  }
+// Храним отметку на самом источнике. Истёкшие эффекты не создаём заново.
+const suppressedStatus=e=>e.flags?.[scope]?.suppressedInvisible;
+const isLit=a=>a.effects.some(e=>meta(e)?.id==="fire" && !e.disabled && !e.isSuppressed);
+const visibilityJobs=new Map();
+function syncVisibility(a) {
+  const prior=visibilityJobs.get(a.uuid) ?? Promise.resolve();
+  const job=prior.catch(warn).then(async()=>{
+    const lit=isLit(a);
+    for (const e of a.effects) {
+      const m=meta(e), saved=suppressedStatus(e);
+      const own=m?.id==="invisible" && m.rules?.invisible?.status;
+      const status=own || CONFIG.specialStatusEffects?.INVISIBLE || "invisible";
+      const statuses=new Set(e.statuses);
+      if (lit) {
+        if (e.disabled || e.isSuppressed || !statuses.delete(status)) continue;
+        await e.update({statuses:[...statuses],"flags.gm-hub.suppressedInvisible":status});
+      } else if (saved || (own && !statuses.has(own))) {
+        // До 3.0.6 у наших заклинаний оставался пустой набор без отметки.
+        statuses.add(saved || own);
+        await e.update({statuses:[...statuses],"flags.gm-hub.-=suppressedInvisible":null});
+      }
+    }
+  }).finally(()=>{if (visibilityJobs.get(a.uuid)===job) visibilityJobs.delete(a.uuid);});
+  visibilityJobs.set(a.uuid,job);
+  return job;
 }
+function visibilityChanged(e) {
+  const a=e.parent;
+  if (!gm() || !a?.effects || a.effects.get(e.id)!==e) return;
+  if (meta(e)?.id==="fire" || (e.statuses?.has(CONFIG.specialStatusEffects?.INVISIBLE || "invisible") && isLit(a)))
+    return syncVisibility(a).catch(warn);
+}
+Hooks.on("createActiveEffect",visibilityChanged);
+Hooks.on("updateActiveEffect",visibilityChanged);
 Hooks.on("deleteActiveEffect",e=>{
   if (!gm()) return;
   const m=meta(e);
   if (m?.id==="invisible" && m.link)
     return single("release/"+m.link,()=>releaseIfLast(m.link));
   if (m?.id!=="fire") return;
-  if (!e.parent.effects.some(x=>x.id!==e.id && !x.disabled && meta(x)?.id==="fire"))
-    syncVisibility(e.parent,false).catch(warn);
+  return syncVisibility(e.parent).catch(warn);
 });
