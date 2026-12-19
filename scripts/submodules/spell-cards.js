@@ -1,8 +1,8 @@
-import { installSlowVisuals } from "./slow-visuals.js?v=3.0.2";
-import { createSaveRequests } from "./save-requests.js?v=3.0.2";
-// GM Hub 3.0.2 · PHB 2014 · запрос игрока → расчёт ГМа → отдельное подтверждение.
+import { installSlowVisuals } from "./slow-visuals.js?v=3.0.3";
+import { createSaveRequests } from "./save-requests.js?v=3.0.3";
+// GM Hub 3.0.3 · PHB 2014 · запрос игрока → расчёт ГМа → отдельное подтверждение.
 import GMHub from "../core.js";
-import { animate, loopName } from "./spell-fx.js?v=3.0.2";
+import { animate, loopName } from "./spell-fx.js?v=3.0.3";
 
 const scope = "gm-hub", key = "spellCard";
 const kit = () => GMHub.lib("kit"), durations = () => GMHub.lib("durations");
@@ -26,7 +26,7 @@ function rule(p,id=p.id) {
       (r.range!==null && !number(r.range,0,10000)) || (r.limit!==null && !integer(r.limit,1,500)) ||
       !integer(r.extraTargets??0,0,100) || (r.save!==null && !ability(r.save)) ||
       (r.tiers && (!Array.isArray(r.tiers) || !r.tiers.every(t=>integer(t[0],1,9) && integer(t[1],1,31536000)))) ||
-      (r.exclude && !list(r.exclude)) || (r.immune && !list(r.immune)) ||
+      (r.properties && !list(r.properties)) || (r.exclude && !list(r.exclude)) || (r.immune && !list(r.immune)) ||
       (r.autoPass && !tag(r.autoPass)) || (r.status && !["hold","invisible"].includes(id)) ||
       (r.dice && !["word","hands","whisper","bonus","pulse"].includes(id)) ||
       (r.modifier && !ability(r.modifier)) || !integer(r.saveDivisor??1,1,100) ||
@@ -83,8 +83,49 @@ function validate(id,src,targets,level,rules) {
 }
 function hexOn(src,t) {
   const e=active(src.actor,"hex");
-  return e && meta(e).target===t.uuid && t.actor.effects.some(x=>!x.disabled && meta(x)?.link===e.uuid) ? e : null;
+  return e && !e.isSuppressed && meta(e).target===t.uuid &&
+    t.actor.effects.some(x=>!x.disabled && !x.isSuppressed && meta(x)?.id==="hex" && meta(x).link===e.uuid) ? e : null;
 }
+// MIDI ожидает этот хук до отображения броска. Добавляем типизированный
+// DamageRoll в исходную атаку, не вызывая повторное применение урона.
+const pendingHits=new WeakSet();
+async function onMarkedHit(wf) {
+  if (!wf || wf.aborted || wf.cancelled || wf.isFumble || wf.damageOnly ||
+      !wf.damageRolls?.length || pendingHits.has(wf)) return;
+  const actor=wf.actor??wf.item?.actor;
+  if (!actor?.effects) return;
+  const anchor=active(actor,"hex"), m=meta(anchor);
+  if (!m?.rules?.bonus || anchor.isSuppressed || !kit().getAttackRoll(wf)) return;
+  const hits=new Map();
+  for (const group of [wf.hitTargets,wf.hitTargetsEC]) for (const token of group??[]) {
+    const doc=token.document??token;
+    hits.set(doc.uuid,doc);
+  }
+  const target=hits.get(m.target);
+  if (!target?.actor || hexOn({actor},target)!==anchor) return;
+  // Один общий бросок нескольким попавшим целям нельзя увеличивать всем.
+  if (hits.size!==1) {
+    ui.notifications.warn("Сглаз · общий урон по нескольким целям. Бросьте атаки по целям отдельно.");
+    return;
+  }
+  if (wf.damageRolls.some(r=>r.options?.gmHubMark===anchor.uuid)) return;
+  pendingHits.add(wf);
+  try {
+    const p={...m,id:"bonus",crit:kit().isCritHit(wf)};
+    const r=rule(p);
+    const properties=[...(r.properties??[])];
+    const roll=await new CONFIG.Dice.DamageRoll(formula(p,actor),{},{
+      type:r.damage,properties,isCritical:false
+    }).evaluate();
+    roll.options.gmHubMark=anchor.uuid;
+    if (wf.aborted || wf.cancelled || hexOn({actor},target)!==anchor) return;
+    if (typeof wf.addDamageRolls==="function") await wf.addDamageRolls([roll]);
+    else if (typeof wf.setDamageRolls==="function") await wf.setDamageRolls([...wf.damageRolls,roll]);
+    else fail("Сглаз · MIDI не поддерживает добавление броска урона.");
+  } finally { pendingHits.delete(wf); }
+}
+Hooks.on("midi-qol.DamageRollComplete",wf=>onMarkedHit(wf).catch(warn));
+
 // Общий вход. Макрос формирует собственный бросок, карточку и сценарий визуала.
 async function cast(ctx,prepare) {
   const src=kit().resolveCaster(ctx)?.document;
@@ -309,7 +350,7 @@ async function context(p) {
     if (p.turn!==turn()) fail("Ход изменился. Повторите запрос.");
     if (p.id==="pulse" && p.turn && (meta(anchor).pulse===p.turn || game.combat.combatant.tokenId!==src.id))
       fail("Лечение доступно один раз в свой ход.");
-    if (p.id==="bonus" && !hexOn(src,targets[0])) fail("На цели нет этого Сглаза.");
+    if (p.id==="bonus" && hexOn(src,targets[0])?.uuid!==anchor.uuid) fail("На цели нет этого Сглаза.");
     if (p.id==="transfer") {
       p.ability=meta(anchor).ability;
       const old=await resolve(meta(anchor).target);
@@ -654,7 +695,7 @@ async function bonus(src,t,total) {
   const {count,faces}=dice({...m,id:"bonus",crit:true},src.actor);
   if (!Number.isInteger(total) || total<1 || total>count*faces) fail("Некорректный урон Сглаза.");
   const RollClass=CONFIG.Dice?.DamageRoll??Roll;
-  const roll=await new RollClass(String(total)).evaluate();
+  const roll=await new RollClass(String(total),{},{type:r.damage}).evaluate();
   new MidiQOL.DamageOnlyWorkflow(src.actor,src,roll.total,r.damage,[t.object],roll,
     {flavor:esc(r.name),itemCardId:"new"});
 }
@@ -752,7 +793,7 @@ Hooks.on("updateCombat",(c,changes)=>{
 Hooks.on("deleteCombat",c=>turns.delete(c.id));
 Hooks.on("updateWorldTime",()=>single("sweep",sweep));
 GMHub.register({
-  name:"spellCards",local:{saves,areaFx,expireOnUse,cast,slowArea,itemCast,itemCost,payItem,turn,slot,choose,spellSlots,formula,duration,save,draft,post,hexOn,bonus,meta,abilities},
+  name:"spellCards",local:{saves,onMarkedHit,areaFx,expireOnUse,cast,slowArea,itemCast,itemCost,payItem,turn,slot,choose,spellSlots,formula,duration,save,draft,post,hexOn,bonus,meta,abilities},
   onReady:()=>{
     installSlowVisuals(animate);
     saves.recover();
