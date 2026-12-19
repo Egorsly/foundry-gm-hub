@@ -1,8 +1,8 @@
-import { installSlowVisuals } from "./slow-visuals.js?v=3.0.3";
-import { createSaveRequests } from "./save-requests.js?v=3.0.3";
-// GM Hub 3.0.3 · PHB 2014 · запрос игрока → расчёт ГМа → отдельное подтверждение.
+import { installSlowVisuals } from "./slow-visuals.js?v=3.0.4";
+import { createSaveRequests } from "./save-requests.js?v=3.0.4";
+// GM Hub 3.0.4 · PHB 2014 · запрос игрока → расчёт ГМа → отдельное подтверждение.
 import GMHub from "../core.js";
-import { animate, loopName } from "./spell-fx.js?v=3.0.3";
+import { animate, loopName } from "./spell-fx.js?v=3.0.4";
 
 const scope = "gm-hub", key = "spellCard";
 const kit = () => GMHub.lib("kit"), durations = () => GMHub.lib("durations");
@@ -86,29 +86,96 @@ function hexOn(src,t) {
   return e && !e.isSuppressed && meta(e).target===t.uuid &&
     t.actor.effects.some(x=>!x.disabled && !x.isSuppressed && meta(x)?.id==="hex" && meta(x).link===e.uuid) ? e : null;
 }
-// MIDI ожидает этот хук до отображения броска. Добавляем типизированный
-// DamageRoll в исходную атаку, не вызывая повторное применение урона.
+// Для оружия с листа сохраняем результат последней атаки на случай,
+// когда система бросает урон отдельно и не передаёт workflow MIDI.
+const nativeAttacks=new WeakMap();
 const pendingHits=new WeakSet();
-async function onMarkedHit(wf) {
-  if (!wf || wf.aborted || wf.cancelled || wf.isFumble || wf.damageOnly ||
-      !wf.damageRolls?.length || pendingHits.has(wf)) return;
-  const actor=wf.actor??wf.item?.actor;
-  if (!actor?.effects) return;
-  const anchor=active(actor,"hex"), m=meta(anchor);
-  if (!m?.rules?.bonus || anchor.isSuppressed || !kit().getAttackRoll(wf)) return;
-  const hits=new Map();
-  for (const group of [wf.hitTargets,wf.hitTargetsEC]) for (const token of group??[]) {
-    const doc=token.document??token;
-    hits.set(doc.uuid,doc);
+function tokenDocs(...groups) {
+  const docs=new Map();
+  for (const group of groups) for (const t of group?.documents??group??[]) {
+    const doc=t?.document??t;
+    if (doc?.uuid && doc.actor) docs.set(doc.uuid,doc);
   }
-  const target=hits.get(m.target);
-  if (!target?.actor || hexOn({actor},target)!==anchor) return;
-  // Один общий бросок нескольким попавшим целям нельзя увеличивать всем.
-  if (hits.size!==1) {
+  return docs;
+}
+Hooks.on("dnd5e.rollAttack",(rolls,{subject}={})=>{
+  const actor=subject?.item?.actor??subject?.actor;
+  if (!actor?.effects) return;
+  nativeAttacks.delete(actor);
+  const anchor=active(actor,"hex");
+  if (!anchor || rolls?.length!==1 || !subject.uuid) return;
+  const targets=tokenDocs(game.user.targets);
+  if (targets.size!==1 || !targets.has(meta(anchor).target)) return;
+  nativeAttacks.set(actor,{activity:subject.uuid,roll:rolls[0],anchor:anchor.uuid,
+    target:meta(anchor).target,turn:turn(),at:Date.now()});
+});
+function markedTarget(actor,anchor,wf,activity) {
+  if (wf?.aborted || wf?.cancelled || wf?.isFumble || wf?.damageOnly) return;
+  const uuid=meta(anchor).target;
+  const hits=tokenDocs(wf?.hitTargets,wf?.hitTargetsEC);
+  const attack=wf && kit().getAttackRoll(wf);
+  if (hits.size) {
+    if (!attack || !hits.has(uuid)) return;
+    if (hits.size===1) return hits.get(uuid);
     ui.notifications.warn("Сглаз · общий урон по нескольким целям. Бросьте атаки по целям отдельно.");
     return;
   }
-  if (wf.damageRolls.some(r=>r.options?.gmHubMark===anchor.uuid)) return;
+  // При включённой автопроверке пустой набор попаданий означает промах.
+  if (wf?.hitTargets!=null && globalThis.MidiQOL?.configSettings?.()?.autoCheckHit!=="none") return;
+  const targets=tokenDocs(wf?.targets??game.user.targets);
+  if (targets.size!==1 || !targets.has(uuid)) return;
+  const target=targets.get(uuid);
+  let roll=attack;
+  if (!wf) {
+    const last=nativeAttacks.get(actor);
+    if (!last || last.activity!==activity?.uuid || last.anchor!==anchor.uuid ||
+        last.target!==uuid || last.turn!==turn() || Date.now()-last.at>90000) return;
+    roll=last.roll;
+  }
+  if (!roll || !Number.isFinite(roll.total)) return;
+  return kit().attackOutcome({attackRoll:roll},[target]).state==="hit"?target:null;
+}
+function markFor(actor,wf,activity,rolls) {
+  if (!actor?.effects || !rolls?.length || rolls.some(r=>r.options?.gmHubMark)) return;
+  const anchor=active(actor,"hex"), m=meta(anchor);
+  if (!m?.rules?.bonus || anchor.isSuppressed) return;
+  const target=markedTarget(actor,anchor,wf,activity);
+  if (!target || hexOn({actor},target)?.uuid!==anchor.uuid) return;
+  return {anchor,target,m};
+}
+
+// dnd5e собирает все части до диалога, броска, показа костей и подтверждения MIDI.
+// Передаём базовую формулу: критом управляет тот же диалог, что и у оружия.
+Hooks.on("dnd5e.preRollDamage",config=>{
+  try {
+    const activity=config?.subject, wf=config?.workflow;
+    if (activity?.type!=="attack" || config.midiOptions?.updateWorkflow===false) return;
+    const actor=wf?.actor??activity.item?.actor??activity.actor;
+    const mark=markFor(actor,wf,activity,config.rolls);
+    if (!mark) return;
+    const p={...mark.m,id:"bonus",crit:false}, r=rule(p);
+    const base=config.rolls[0].data??{}, properties=[...(r.properties??[])];
+    const part=formula(p,actor);
+    config.rolls.push({
+      parts:[part],
+      data:{...base,roll:{...base.roll,properties,damage:{type:r.damage}}},
+      options:{type:r.damage,types:[r.damage],properties,gmHubMark:mark.anchor.uuid}
+    });
+    console.info("gm-hub/hex | до броска",activity.item?.name,part,r.damage);
+  } catch(error) { warn(error); }
+});
+Hooks.on("dnd5e.rollDamage",(rolls,{subject}={})=>{
+  const actor=subject?.item?.actor??subject?.actor;
+  if (actor && subject?.uuid && nativeAttacks.get(actor)?.activity===subject.uuid) nativeAttacks.delete(actor);
+});
+
+// Резерв для атак, пропустивших штатную подготовку урона dnd5e.
+async function onMarkedHit(wf) {
+  if (!wf || pendingHits.has(wf)) return;
+  const actor=wf.actor??wf.item?.actor;
+  const mark=markFor(actor,wf,wf.activity,wf.damageRolls);
+  if (!mark) return;
+  const {anchor,target,m}=mark;
   pendingHits.add(wf);
   try {
     const p={...m,id:"bonus",crit:kit().isCritHit(wf)};
