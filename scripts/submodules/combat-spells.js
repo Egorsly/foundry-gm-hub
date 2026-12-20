@@ -324,7 +324,7 @@ async function applyEffect(src,t,p,anchor) {
   const r=p.rules.combat,a=t.actor,img=src.actor.items.get(p.itemId)?.img??"icons/svg/aura.svg";
   const opts={};
   if (anchor) Object.assign(opts,{concentration:src.actor,concentrationEffectId:anchor.id});
-  if (r.until) Object.assign(opts,{expire:{source:r.targetTurn?t:src,on:r.until},seconds:r.timeout});
+  if (r.until) Object.assign(opts,{expire:{source:r.targetTurn?t:src,on:r.until,next:r.until==="turnEnd"},seconds:r.timeout});
   if (r.light) opts.restore=[{uuid:t.uuid,changes:{"light.bright":t.light?.bright??0,"light.dim":t.light?.dim??0}}];
   if (r.after) {
     opts.onEnd={effects:[{name:String(r.after.name),img,system:{changes:changes(r.after)},

@@ -1,5 +1,5 @@
 // ══════════════════════════════════════════════════════════
-//  GM Hub — подмодуль "durations"  v1.1.0
+//  GM Hub — подмодуль "durations"  v1.1.1
 //
 //  Сроки эффектов, которые dnd5e/DAE сами не снимают, — на КЛИЕНТЕ ГМА.
 //  Раньше это жило в макросах (хук + setInterval у кастера) и умирало
@@ -11,7 +11,7 @@
 //    const D = hub.lib("durations");
 //    const data = D.link(effectData, {
 //      concentration: casterActor,           // снять, когда кастер потеряет концентрацию
-//      expire: { source: casterToken, on: "turnStart" },   // или "turnEnd"
+//      expire: { source: casterToken, on: "turnStart" },   // или "turnEnd" с next:true для конца следующего хода
 //      seconds: 12,                          // вне боя — снять через N секунд
 //      anims: ["stunning-strike-a-b"],       // погасить persist-анимации Sequencer
 //      outro: { files: [...], tokenUuid, scale: 1.5,       // сыграть на снятии; луп из anims
@@ -49,7 +49,7 @@
 
 import GMHub from "../core.js";
 
-const VERSION  = "1.1.0";
+const VERSION  = "1.1.1";
 const SCOPE    = "gm-hub";
 const KEY      = "dur";
 const SWEEP_MS = 5000;
@@ -109,9 +109,9 @@ function sourceInfo(src) {
   const sceneId = doc?.parent?.id ?? null;
   const tokenId = doc?.id ?? null;
   const matches = c => c?.started && (!sceneId || c.scene?.id === sceneId) &&
-    c.combatants.some(cb=>cb.tokenId===tokenId);
+    (c.combatant?.tokenId===tokenId || c.combatants.some(cb=>cb.tokenId===tokenId));
   const combat = matches(game.combat) ? game.combat : game.combats.find(matches);
-  const cb = combat?.combatants.find(t => t.tokenId === tokenId);
+  const cb = combat?.combatant?.tokenId===tokenId ? combat.combatant : combat?.combatants.find(t => t.tokenId === tokenId);
   return {sceneId,tokenId,actorId:src?.actor?.id??null,combatId:combat?.id??null,combatantId:cb?.id??null};
 }
 function ticksFor(sourceToken, on) {
@@ -137,10 +137,12 @@ function link(data, opts = {}) {
   if (opts.expire?.source) {
     const src = opts.expire.source;
     const on = opts.expire.on === "turnStart" ? "turnStart" : "turnEnd";
+    const info = sourceInfo(src);
+    const nextEnd = on === "turnEnd" && opts.expire.next && info.combatId;
     dur.expire = {
-      ...sourceInfo(src),
-      on,
-      ticks: Number.isInteger(opts.expire.ticks) ? opts.expire.ticks : ticksFor(src, on),
+      ...info, on,
+      ticks: nextEnd ? 1 : Number.isInteger(opts.expire.ticks) ? opts.expire.ticks : ticksFor(src, on),
+      ...(nextEnd ? { waitForStart: true } : {})
     };
   }
   const inCombat = !!dur.expire?.combatId;
@@ -206,7 +208,7 @@ function refreshGM() {
   lastCombatant.clear();
   if (!now) return;
   for(const c of game.combats) if (c.started)
-    lastCombatant.set(c.id,{id:c.combatant?.id??null,key:`${c.round}:${c.turn}`});
+    lastCombatant.set(c.id,{id:c.combatant?.id??null,round:c.round,key:`${c.round}:${c.turn}`});
   rebuild();
   sweep().catch(e=>WARN("смена ГМа",e));
 }
@@ -308,13 +310,21 @@ async function onUpdateCombat(combat, changed) {
   if (prev?.key === key) return;                            // хук приходит дважды
   const endedId = prev?.id ?? combat.previous?.combatantId ?? null;
   const started = combat.combatant ?? null;
-  lastCombatant.set(combat.id, { id: started?.id ?? null, key });
+  lastCombatant.set(combat.id, { id: started?.id ?? null, round: combat.round, key });
   const ended = endedId ? combat.combatants.get(endedId) : null;
 
   for (const [e, d] of [...markedEffects()]) {
     const exp = d.expire;
     if (!exp) continue;
     if (exp.combatId !== combat.id) continue;
+    // Не тратим тик в ход наложения. Фаза хранится в самом эффекте и переживает F5.
+    if (exp.waitForStart) {
+      if (isSource(started,exp) && (!isSource(ended,exp) || prev?.round !== combat.round)) {
+        try { await e.update({ [`flags.${SCOPE}.${KEY}.expire.waitForStart`]: false }); }
+        catch (err) { WARN("начало следующего хода:",err); }
+      }
+      continue;
+    }
     const hit = exp.on === "turnStart" ? isSource(started, exp) : isSource(ended, exp);
     if (!hit) continue;
     const left = (Number(exp.ticks) || 1) - 1;
