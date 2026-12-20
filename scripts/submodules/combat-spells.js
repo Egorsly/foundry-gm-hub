@@ -378,7 +378,8 @@ async function applyEffect(src,t,p,anchor,binding) {
   for (const e of old) await e.delete();
   const loop="combat-"+foundry.utils.randomID();
   if (r.loop) opts.anims=[loop];
-  if (r.outro) opts.outro={tokenUuid:t.uuid,files:r.fx.slice(2),random:true,attach:true,scale:1.6};
+  if (r.outro) opts.outro={tokenUuid:t.uuid,files:r.fx.slice(2),random:true,attach:true,scale:1.6,
+    overlapMs:Math.max(0,Number(r.outro.overlapMs)||0)};
   const info={effect:true,cast:p.cast,name:r.name,src:src.uuid,target:t.uuid,itemId:p.itemId,link:anchor?.uuid??null,
     level:p.level,dc:p.dc??kit().spellDC(src.actor),r,until:r.time?game.time.worldTime+r.time:null};
   const data={name:r.name,img,origin:anchor?.uuid??src.actor.items.get(p.itemId)?.uuid,
