@@ -1,5 +1,4 @@
 import GMHub from "../core.js";
-import { createAreaBurst } from "./area-burst.js?v=3.1.6";
 
 // Item Macro задаёт параметры. В чате передаются данные, никогда не код.
 const scope="gm-hub", key="combatSpell";
@@ -27,7 +26,6 @@ function inside(t,point,r) {
   const y=Math.max(0,Math.abs(c.y-point.y)-Math.max(0,t.height-1)*d/2);
   return (r.square?Math.max(x,y):Math.hypot(x,y))<=diameter(t.parent,r)/2+0.01;
 }
-const areaBurst=createAreaBurst({hub:GMHub,kit,inside});
 function areaTargets(src,p) {
   const r=p.rules.combat;
   return Array.from(src.parent.tokens).filter(t=>t.actor && (!r.excludeSelf || t.uuid!==src.uuid) && inside(t,p.point,r));
@@ -116,6 +114,36 @@ async function send(p,rolls=[]) {
     .map((l,i)=>i===1?"<h3>"+esc(l)+"</h3>":"<div>"+esc(l)+"</div>").join("")+'</section>';
   return ChatMessage.create({whisper:game.users.filter(u=>u.isGM).map(u=>u.id),content,rolls,flags:{[scope]:{[key]:p}}});
 }
+// Только вызывающий клиент хранит функцию. Через чат передаётся решение ГМа.
+const pending=new Map();
+function forget(id) {
+  const entry=pending.get(id);
+  if (!entry) return;
+  clearTimeout(entry.timer);
+  pending.delete(id);
+  return entry;
+}
+async function sendConfirmed(p,rolls,onConfirmed) {
+  const request=await send({...p,notify:true},rolls);
+  if (request && typeof onConfirmed==="function")
+    pending.set(request.id,{onConfirmed,timer:setTimeout(()=>forget(request.id),15*60*1000)});
+  return request;
+}
+Hooks.on("deleteChatMessage",msg=>{forget(msg.id);});
+Hooks.on("updateChatMessage",(msg,changes,options,userId)=>{
+  if (!pending.has(msg.id) || !game.users.get(userId)?.isGM) return;
+  const decision=changes.flags?.[scope]?.castDecision??changes["flags."+scope+".castDecision"];
+  if (state(msg)==="Отклонено" || decision?.ok===false) {forget(msg.id);return;}
+  if (decision?.ok!==true) return;
+  const entry=forget(msg.id);
+  Promise.resolve().then(()=>entry.onConfirmed(decision.skip??[])).catch(warn);
+});
+async function notifyCaster(p,ok,skip=[]) {
+  if (!p.results || p.requestId==null || !gm()) return;
+  const request=game.messages.get(p.requestId);
+  if (flag(request)?.notify && flag(request).src===p.src && flag(request).itemId===p.itemId)
+    await request.setFlag(scope,"castDecision",{ok,skip});
+}
 function outcome(p,total,who="") {
   const r=p.rules.combat, pass=total!==null && total>=p.dc;
   const amount=pass && !r.full?(r.half?Math.floor(p.value/2):0):p.value;
@@ -182,6 +210,7 @@ async function calculate(msg,p,modes) {
   }
   if (!gm() || state(msg)) return;
   await msg.setFlag(scope,"spellState","Результаты в отдельной карточке");
+  if (p.notify) p.requestId=msg.id;
   const result=await send(p);
   for (const v of p.results) if (v.waiting) await cards().saves.ask(result,v.waiting,r.name,p.targets[v.waiting.index].name);
 }
@@ -236,7 +265,7 @@ Hooks.on("renderChatMessageHTML",function renderCombat(msg,html){
   if (!p.results && r.radius && !r.zone) button("Обновить цели",()=>{panel.remove();renderCombat(msg,html);});
   if (!p.results) button(r.save?"Бросить спасброски":"Проверить",()=>calculate(msg,p,controls.map(s=>s.value)));
   else if (!p.results.some(v=>v.waiting)) button("Подтвердить применение",()=>once("cast/"+p.actor,()=>confirm(msg,p,checks.map(c=>c.checked))));
-  button("Отклонить",async()=>{await msg.setFlag(scope,"spellState","Отклонено");if(p.results) await cards().saves.cancel(msg);});
+  button("Отклонить",async()=>{await msg.setFlag(scope,"spellState","Отклонено");if(p.results) {await notifyCaster(p,false);await cards().saves.cancel(msg);}});
 });
 async function confirm(msg,p,checks) {
   if (!gm() || state(msg) || !msg.author?.isGM || p.results.some(v=>v.waiting)) return;
@@ -268,10 +297,7 @@ async function confirm(msg,p,checks) {
     await src.parent.updateEmbeddedDocuments("Token",p.moves,{animate:false,teleport:true});
     for (const t of targets) visual(r.fx[1],t.object,null,t.width*1.7);
   } else {
-    if (r.radius && r.burst) {
-      // Ошибка визуального слоя не должна прерывать применение после оплаты.
-      try {areaBurst.broadcast(src,targets,checks,p);} catch(e) {console.warn("gm-hub/combatSpells | burst",e);}
-    } else if (r.radius) {
+    if (r.radius) {
       if (r.fx[1]) visual(r.fx[1],src.object,p.point);
       visual(r.fx[0],p.point,null,diameter(src.parent,r)/src.parent.grid.size);
     }
@@ -300,6 +326,8 @@ async function confirm(msg,p,checks) {
     }
   }
   await msg.setFlag(scope,"spellState","Подтверждено");
+  if (p.notify) await notifyCaster(p,true,targets.filter((t,i)=>checks[i]===false && !t.hidden).map(t=>t.id));
+
 }
 async function damage(a,value,type) {
   if (value>0) await a.applyDamage([{value,type,properties:new Set(["mgc"])}]);
@@ -570,5 +598,5 @@ Hooks.on("dnd5e.preCalculateDamage",(a,damages,options={})=>{
   // Метка действует только для копии пакета урона в текущем calculateDamage.
   if (fromWeapon(options)) for (const d of damages) weaponHits.add(d);
 });
-GMHub.register({name:"combatSpells",local:{areaBurst:()=>true,send,acceptSave,center,feet,penalty,armored},
-  onReady(){areaBurst.register();registerWeaponTypes();for (const c of game.combats) remember(c);for(const s of game.scenes) for(const t of s.tokens) rememberPosition(t);recoverZones().catch(warn);expire().catch(warn);}});
+GMHub.register({name:"combatSpells",local:{send,sendConfirmed,inside,acceptSave,center,feet,penalty,armored},
+  onReady(){registerWeaponTypes();for (const c of game.combats) remember(c);for(const s of game.scenes) for(const t of s.tokens) rememberPosition(t);recoverZones().catch(warn);expire().catch(warn);}});
