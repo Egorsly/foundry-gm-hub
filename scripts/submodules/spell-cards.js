@@ -1,8 +1,8 @@
-import { installSlowVisuals } from "./slow-visuals.js?v=3.1.0";
-import { createSaveRequests } from "./save-requests.js?v=3.1.0";
-// GM Hub 3.1.0 · PHB 2014 · запрос игрока → расчёт ГМа → отдельное подтверждение.
+import { installSlowVisuals } from "./slow-visuals.js?v=3.1.1";
+import { createSaveRequests } from "./save-requests.js?v=3.1.1";
+// GM Hub 3.1.1 · PHB 2014 · запрос игрока → расчёт ГМа → отдельное подтверждение.
 import GMHub from "../core.js";
-import { animate, loopName } from "./spell-fx.js?v=3.1.0";
+import { animate, loopName } from "./spell-fx.js?v=3.1.1";
 
 const scope = "gm-hub", key = "spellCard";
 const kit = () => GMHub.lib("kit"), durations = () => GMHub.lib("durations");
@@ -249,8 +249,7 @@ function frame(p) {
     '<h3 style="margin:3px 0">'+esc(rule(p).name)+'</h3>'+
     '<b>'+esc(p.source)+'</b> → '+(p.cubeCenter && !p.results?"область":p.targets.map(t=>esc(t.name)).join(", ")||"нет целей")+
     (p.anchor?" · без ячейки":" · круг "+esc(p.level))+
-    (p.slotKey || p.auraSlot?"<br>"+(rule(p).action==="bonus"?"Бонусное действие":"Действие")+
-      " · списать ячейку "+((p.slotKey??p.auraSlot)==="pact"?"договора":"заклинаний"):"")+
+    (p.resource?"<br>"+(rule(p).action==="bonus"?"Бонусное действие":"Действие")+" · "+esc(p.resource.label):"")+
     (p.dc?"<br>"+esc(abilities[rule(p).save])+" · СЛ "+esc(p.dc):"")+
     (p.formName?"<br><b>Форма · "+esc(p.formName)+" · ПО "+esc(p.formCR)+"</b>":"")+
     (p.dice?"<br><b>"+esc(p.dice)+" = "+esc(p.roll)+"</b>":"")+
@@ -285,12 +284,15 @@ function duration(p) {
   return r.tiers?.find(([level])=>p.level>=level)?.[1]??r.seconds;
 }
 // Панельные карточки без предмета сохраняют ручной расход.
-function spellSlots(actor,min) {
+function spellSlots(actor,min,method="spell") {
   const slots=[], pools=actor.system.spells??{};
-  for (const key of ["spell1","spell2","spell3","spell4","spell5","spell6","spell7","spell8","spell9","pact"]) {
+  const keys=Array.from({length:9},(_,i)=>"spell"+(i+1));
+  if (method==="pact") keys.unshift("pact"); else keys.push("pact");
+  for (const key of keys) {
     const pool=pools[key], level=key==="pact"?pool?.level:Number(key.slice(5));
     if (!Number.isInteger(level) || level<min || level>9 || !Number.isInteger(pool?.value) || pool.value<1) continue;
-    slots.push({key,level,value:pool.value,label:(key==="pact"?"Договор · ":"")+level+" круг · осталось "+pool.value});
+    const title=(key==="pact"?"Договор · ":"Обычная · ")+level+" круг";
+    slots.push({key,level,value:pool.value,title,label:title+" · осталось "+pool.value});
   }
   return slots;
 }
@@ -304,6 +306,78 @@ function concentrationActivity(actor,item) {
   if (!actor.beginConcentrating || !actor.endConcentration)
     fail("Недоступна штатная концентрация dnd5e. Проверьте версию системы.");
   return activity;
+}
+// Способ сотворения читаем с принадлежащего актору предмета на обоих клиентах.
+// В карточке храним выбор, а путь обновления строим заново только у ГМа.
+function resourcePlan(item,r,activityId) {
+  const s=item?.system, base=r.base;
+  if (item?.type!=="spell" || Number(s.level)!==base) fail("Проверьте предмет и круг заклинания на листе.");
+  const raw=s.method || s.preparation?.mode || "spell";
+  const method=["prepared","always"].includes(raw)?"spell":raw;
+  const fixed=(level,label,charge=null)=>({method,level,label,charge});
+  if (method==="innate") {
+    const activities=Array.from(s.activities?.values?.()??[]);
+    const limited=activities.filter(a=>a.id && Number(a.uses?.max)>0);
+    const active=activities.find(a=>a.id===activityId)??(!activityId && activities.length===1?activities[0]:null);
+    if (activityId && !active) fail("Активность изменилась. Повторите запуск.");
+    const own=Number(s.uses?.max)>0;
+    const target=Array.from(active?.consumption?.targets??[]).find(t=>["activityUses","itemUses"].includes(t.type));
+    if (target?.target && target.target!==(target.type==="activityUses"?active.id:item.id))
+      fail("Врождённое заклинание ссылается на другой источник использования. Проверьте активность.");
+    let act;
+    if (target?.type==="activityUses" || (!target && limited.includes(active))) act=active;
+    else if (!target && !own && !active && limited.length===1) act=limited[0];
+    else if (!target && !active && limited.length) fail("Уточните активность врождённого заклинания.");
+    const uses=act?act.uses:s.uses, spent=Number(uses?.spent??0), max=Number(uses?.max);
+    if (!Number.isInteger(max) || max<1) {
+      if (!base && !limited.length) return fixed(0,"Заговор · без расхода");
+      fail("Укажите запас использований на врождённом заклинании или его активности.");
+    }
+    if (!Number.isInteger(spent) || spent<0 || spent>=max) fail("Нет использований врождённого заклинания.");
+    const level=r.innateLevel??base;
+    if (!Number.isInteger(level) || level<base || level>9) fail("Проверьте врождённый круг.");
+    return fixed(level,"Врождённое · 1 использование "+(act?"активности":"предмета")+" · круг "+level,
+      {item,activityId:act?.id??null,spent});
+  }
+  if (!base) return fixed(0,"Заговор · без расхода");
+  if (method==="atwill") return fixed(base,"По желанию · без ячейки · круг "+base);
+  if (method==="ritual") {
+    if (game.combat?.started) fail("Ритуал требует дополнительного времени. Проверьте способ сотворения.");
+    return fixed(base,"Ритуал · без ячейки · время проверяет ГМ");
+  }
+  if (!["spell","pact"].includes(method)) fail("Неизвестный способ сотворения. Проверьте предмет.");
+  return {method,slots:spellSlots(item.actor,base,method)};
+}
+async function chooseResource(item,r,activity) {
+  const activityId=activity?.id??activity?._id??null;
+  const plan=resourcePlan(item,r,activityId);
+  let level=plan.level,slotKey,label=plan.label;
+  if (plan.slots) {
+    if (!plan.slots.length) fail("Нет доступных ячеек от "+r.base+" круга.");
+    const key=await choose(r.name+" · ячейка",plan.slots.map(s=>[s.key,s.label]));
+    const pool=plan.slots.find(s=>s.key===key);
+    if (!pool) return null;
+    slotKey=pool.key;
+    level=pool.level;
+    label=pool.title;
+  }
+  const resource={method:plan.method,activityId,chargeId:plan.charge?(plan.charge.activityId??"item"):null,label};
+  return {level,slotKey,resource};
+}
+function checkResource(p,item,r) {
+  const choice=p.resource;
+  const plan=resourcePlan(item,r,choice?.activityId);
+  const slotKey=p.slotKey??p.auraSlot;
+  const chargeId=plan.charge?(plan.charge.activityId??"item"):null;
+  if (choice && (choice.method!==plan.method || (choice.chargeId??null)!==chargeId))
+    fail("Способ сотворения или источник расхода изменился. Повторите запуск.");
+  if (plan.slots) {
+    const slot=plan.slots.find(s=>s.key===slotKey && s.level===p.level);
+    if (!slot) fail("Выбранная ячейка недоступна. Повторите запуск.");
+    return {slot};
+  }
+  if (slotKey || (p.level??0)!==plan.level) fail("Проверьте способ сотворения и круг заклинания.");
+  return {charge:plan.charge};
 }
 function itemCost(p,src) {
   if (p.repeat || p.revert) return null;
@@ -319,31 +393,26 @@ function itemCost(p,src) {
   const hud=game.modules?.get("bg3-hud")?.api?.economy;
   if (p.turn && hud?.canPay && game.settings.get("bg3-hud","economyMode")==="block" && !hud.canPay(actor,kind))
     fail("Нет доступного действия для заклинания.");
-  if (p.id==="combat" && (base===0 || rule(p).innate)) {
-    const uses=item.system.uses;
-    if (base && !(Number(uses?.max)>Number(uses?.spent??0))) fail("Нет использований. Настройте запас на самом предмете.");
-    return {kind,charge:base?item:null,activity:duration(p)?concentrationActivity(actor,item):null};
-  }
-  if (["pulse","transfer","blast"].includes(p.id)) return {kind};
+  if (["pulse","transfer"].includes(p.id)) return {kind};
   if (p.id==="aura" && active(actor,"aura")) fail("Аура уже действует. Повторите запуск для лечения.");
-  const slot=spellSlots(actor,base).find(s=>s.key===(p.slotKey??p.auraSlot) && s.level===p.level);
-  if (!slot) fail("Выбранная ячейка недоступна. Повторите запуск.");
-  return {kind,slot,activity:duration(p)?concentrationActivity(actor,item):null};
+  const r=p.id==="blast"?{base}:rule(p);
+  const payment=checkResource(p,item,r);
+  return {kind,...payment,item,r,activity:p.id!=="blast" && duration(p)?concentrationActivity(actor,item):null};
 }
 async function payItem(p,src,cost=itemCost(p,src)) {
   if (!cost) return;
   const a=src.actor, hud=game.modules?.get("bg3-hud")?.api?.economy;
+  const current=()=>cost.item?checkResource(p,a.items.get(cost.item.id),cost.r):{};
+  current();
   if (hud?.payCost && p.turn) {
     const payment=await hud.payCost(a,cost.kind,{label:p.id==="blast"?a.items.get(p.itemId)?.name:rule(p).name});
     if (payment?.ok===false) fail("Не удалось учесть действие.");
   }
-  if (cost.charge) await cost.charge.update({"system.uses.spent":Number(cost.charge.system.uses.spent??0)+1});
-  if (cost.slot) {
-    const {key,level}=cost.slot;
-    const pool=spellSlots(a,level).find(s=>s.key===key && s.level===level);
-    if (!pool) fail("Ячейка изменилась во время применения. Сверьте расход действия.");
-    await a.update({["system.spells."+key+".value"]:pool.value-1});
-  }
+  const {charge,slot}=current();
+  if (charge) {
+    const path=charge.activityId?"system.activities."+charge.activityId+".uses.spent":"system.uses.spent";
+    await charge.item.update({[path]:charge.spent+1});
+  } else if (slot) await a.update({["system.spells."+slot.key+".value"]:slot.value-1});
 }
 // Общая проверка дальности и геометрии квадратного шаблона.
 function cubeArea(src,point,r) {
@@ -396,10 +465,7 @@ async function itemCast(ctx,prepare) {
       const r=rule(ctx,id), {name,base}=r;
       let level=anchor?meta(anchor).level:base, pool;
       if (!anchor && item) {
-        const slots=spellSlots(src.actor,base);
-        if (!slots.length) fail("Нет доступных ячеек от "+base+" круга.");
-        const key=await choose(name+" · ячейка",slots.map(s=>[s.key,s.label]));
-        pool=slots.find(s=>s.key===key);
+        pool=await chooseResource(item,r,ctx.workflow?.activity??ctx.args0?.activity);
         if (!pool) return null;
         level=pool.level;
       } else if (!anchor && (r.dice?.[2] || r.tiers || r.extraTargets)) {
@@ -416,7 +482,7 @@ async function itemCast(ctx,prepare) {
       }
       if (item) {
         p.itemId=item.id;
-        if (pool) p.slotKey=pool.key;
+        if (pool) Object.assign(p,pool);
         itemCost(p,src);
       }
       return p;
@@ -934,7 +1000,7 @@ Hooks.on("canvasReady",()=>{
 });
 Hooks.on("updateWorldTime",()=>single("sweep",sweep));
 GMHub.register({
-  name:"spellCards",local:{saves,concentrate,endConcentration,concentrationIds,rule,onMarkedHit,areaFx,expireOnUse,cast,cubeArea,slowArea,itemCast,itemCost,payItem,turn,slot,choose,spellSlots,formula,duration,save,draft,post,hexOn,bonus,meta,abilities},
+  name:"spellCards",local:{saves,concentrate,endConcentration,concentrationIds,rule,onMarkedHit,areaFx,expireOnUse,cast,cubeArea,slowArea,itemCast,itemCost,payItem,turn,slot,choose,chooseResource,spellSlots,formula,duration,save,draft,post,hexOn,bonus,meta,abilities},
   onReady:()=>{
     installSlowVisuals(animate);
     saves.recover();

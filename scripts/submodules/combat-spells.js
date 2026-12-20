@@ -65,7 +65,7 @@ async function context(p,author) {
     if (f.link && !(await resolve(f.link))) fail("Концентрация закончилась.");
     return {src,targets,link};
   }
-  if (!p.itemId || p.level<r.base || (r.innate && p.level!==(r.castLevel??r.base))) fail("Проверьте Item Macro.");
+  if (!p.itemId || p.level<r.base) fail("Проверьте Item Macro.");
   const cost=cards().itemCost(p,src);
   if (p.dc && p.dc!==kit().spellDC(src.actor)) fail("СЛ изменилась.");
   if (r.radius || r.teleport) checkPoint(src,p);

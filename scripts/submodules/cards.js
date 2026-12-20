@@ -261,7 +261,7 @@ async function apply(messageId, root = null) {
       }
     }
     // ── урон и общие эффекты ──
-    const use=blast && card.itemUse ? {id:"blast",itemId:card.itemUse.itemId,turn:card.itemUse.turn} : null;
+    const use=blast && card.itemUse ? {id:"blast",itemId:card.itemUse.itemId,turn:card.itemUse.turn,resource:card.itemUse.resource,level:0} : null;
     const allMissed=use && card.targets.every(t=>!t.damage?.length);
     if (!checked.size && !allMissed) { ui.notifications.info("Нет отмеченных целей."); return false; }
     if (game.users.activeGM?.id !== game.user.id) return false;
