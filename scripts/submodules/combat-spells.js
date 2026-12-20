@@ -82,7 +82,14 @@ async function context(p,author) {
     }
   }
   if (r.teleport) p.moves=destinations(src,targets,p);
-  return {src,targets,cost};
+  // Сохраняем привязку на стороне ГМа до расхода действия. Не берём её из запроса игрока.
+  let binding;
+  if (p.turn && r.until==="turnEnd" && !r.targetTurn) {
+    binding=GMHub.lib("durations").sourceInfo(src);
+    if (!binding.combatId || binding.combatId!==game.combat?.id || binding.combatantId!==game.combat.combatant?.id)
+      fail("Не удалось привязать эффект к ходу заклинателя. Проверьте токен в трекере боя.");
+  }
+  return {src,targets,cost,binding};
 }
 function destinations(src,targets,p) {
   const r=p.rules.combat, scene=src.parent, size=scene.grid.size;
@@ -232,7 +239,7 @@ Hooks.on("renderChatMessageHTML",function renderCombat(msg,html){
 async function confirm(msg,p,checks) {
   if (!gm() || state(msg) || !msg.author?.isGM || p.results.some(v=>v.waiting)) return;
   const priorMoves=JSON.stringify(p.moves);
-  const {src,targets,cost,link}=await context(p,msg.author),r=p.rules.combat;
+  const {src,targets,cost,link,binding}=await context(p,msg.author),r=p.rules.combat;
   if (priorMoves!==JSON.stringify(p.moves)) fail("Место назначения изменилось.");
   if (!p.trigger && r.seconds && p.previous!==cards().concentrationIds(src.actor)) fail("Концентрация изменилась.");
   if (!gm() || state(msg)) return;
@@ -284,7 +291,7 @@ async function confirm(msg,p,checks) {
           const e=await resolve(flag(link).link);if (e) await cards().endConcentration(e);
         } else await link.delete();
       }
-      if (!v.pass && r.effect && !r.teleport) await applyEffect(src,t,p,anchor??link);
+      if (!v.pass && r.effect && !r.teleport) await applyEffect(src,t,p,anchor??link,binding);
     }
   }
   await msg.setFlag(scope,"spellState","Подтверждено");
@@ -320,11 +327,11 @@ function changes(r) {
   if (r.exhaust) for (const k of ["action","bonus","movement"]) add("flags.bg3-hud.cap."+k,0,"override");
   return list;
 }
-async function applyEffect(src,t,p,anchor) {
+async function applyEffect(src,t,p,anchor,binding) {
   const r=p.rules.combat,a=t.actor,img=src.actor.items.get(p.itemId)?.img??"icons/svg/aura.svg";
   const opts={};
   if (anchor) Object.assign(opts,{concentration:src.actor,concentrationEffectId:anchor.id});
-  if (r.until) Object.assign(opts,{expire:{source:r.targetTurn?t:src,on:r.until,next:r.until==="turnEnd"},seconds:r.timeout});
+  if (r.until) Object.assign(opts,{expire:{source:r.targetTurn?t:src,on:r.until,next:r.until==="turnEnd",binding},seconds:binding?undefined:r.timeout});
   if (r.light) opts.restore=[{uuid:t.uuid,changes:{"light.bright":t.light?.bright??0,"light.dim":t.light?.dim??0}}];
   if (r.after) {
     opts.onEnd={effects:[{name:String(r.after.name),img,system:{changes:changes(r.after)},

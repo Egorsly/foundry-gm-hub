@@ -1,5 +1,5 @@
 // ══════════════════════════════════════════════════════════
-//  GM Hub — подмодуль "durations"  v1.1.2
+//  GM Hub — подмодуль "durations"  v1.1.3
 //
 //  Сроки эффектов, которые dnd5e/DAE сами не снимают, — на КЛИЕНТЕ ГМА.
 //  Раньше это жило в макросах (хук + setInterval у кастера) и умирало
@@ -49,7 +49,7 @@
 
 import GMHub from "../core.js";
 
-const VERSION  = "1.1.2";
+const VERSION  = "1.1.3";
 const SCOPE    = "gm-hub";
 const KEY      = "dur";
 const SWEEP_MS = 5000;
@@ -94,7 +94,7 @@ function isConcentrating(actor, effectId = null) {
 // ─── источник хода ────────────────────────────────────────
 function isSource(combatant, exp) {
   if (!combatant || !exp) return false;
-  const sceneId = combatant.parent?.scene?.id ?? combatant.token?.parent?.id;
+  const sceneId = combatant.token?.parent?.id ?? combatant.sceneId ?? combatant.parent?.scene?.id;
   if (exp.sceneId && sceneId && sceneId !== exp.sceneId) return false;
   if (exp.combatantId && combatant.id !== exp.combatantId) return false;
   if (exp.tokenId) return combatant.tokenId === exp.tokenId;
@@ -108,10 +108,16 @@ function sourceInfo(src) {
   const doc = src?.document ?? src;
   const sceneId = doc?.parent?.id ?? null;
   const tokenId = doc?.id ?? null;
-  const matches = c => c?.started && (!sceneId || c.scene?.id === sceneId) &&
-    (c.combatant?.tokenId===tokenId || c.combatants.some(cb=>cb.tokenId===tokenId));
-  const combat = matches(game.combat) ? game.combat : game.combats.find(matches);
-  const cb = combat?.combatant?.tokenId===tokenId ? combat.combatant : combat?.combatants.find(t => t.tokenId === tokenId);
+  // Глобальный бой может не иметь собственной сцены. Сверяем сцену участника.
+  const belongs = (c,cb) => {
+    if (!cb || !tokenId || cb.tokenId!==tokenId) return false;
+    const scene=cb.token?.parent?.id ?? cb.sceneId ?? c.scene?.id;
+    return !sceneId || (scene ? scene===sceneId : c===game.combat && (!cb.actorId || cb.actorId===doc.actor?.id));
+  };
+  const participant = c => c?.started && (belongs(c,c.combatant)
+    ? c.combatant : c.combatants.find(cb=>belongs(c,cb)));
+  const combat = participant(game.combat) ? game.combat : game.combats.find(participant);
+  const cb = participant(combat);
   return {sceneId,tokenId,actorId:src?.actor?.id??null,combatId:combat?.id??null,combatantId:cb?.id??null};
 }
 function ticksFor(sourceToken, on) {
@@ -137,10 +143,14 @@ function link(data, opts = {}) {
   if (opts.expire?.source) {
     const src = opts.expire.source;
     const on = opts.expire.on === "turnStart" ? "turnStart" : "turnEnd";
-    const info = sourceInfo(src);
-    const nextEnd = on === "turnEnd" && opts.expire.next && info.combatId;
+    const info = opts.expire.binding ?? sourceInfo(src);
+    const nextEnd = on === "turnEnd" && opts.expire.next;
     // В бою сроком управляет только GM Hub. У v14 собственный отсчёт раундов.
-    if (nextEnd) out.duration={value:null,expiry:null};
+    if (nextEnd) {
+      // dnd5e 6.1.2: временный эффект с внешним сроком исключён из isExpiryTrackable.
+      out.duration={value:null,expiry:null};
+      ((out.flags??={}).dnd5e??={}).isTemporary=true;
+    }
     dur.expire = {
       ...info, on,
       ticks: nextEnd ? 1 : Number.isInteger(opts.expire.ticks) ? opts.expire.ticks : ticksFor(src, on),
@@ -404,6 +414,9 @@ Hooks.on("deleteCombat", (combat) => {
 Hooks.on("createActiveEffect", (effect) => {
   if (!iAmGM()) return;
   indexEffect(effect);
+  const dur=effect.flags?.[SCOPE]?.[KEY];
+  if (dur?.expire?.waitForStart) LOG(effect.name, dur.expire.combatId
+    ? "до конца следующего хода" : "вне боя · таймер", dur.expire);
 });
 Hooks.on("deleteActiveEffect", (effect) => {
   if (!iAmGM()) return;
@@ -435,6 +448,7 @@ GMHub.register({
   local: {
     version: () => VERSION,
     link,
+    sourceInfo,
     ticksFor,
     isConcentrating,
     isConcEffect,
