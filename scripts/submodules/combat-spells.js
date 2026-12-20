@@ -306,6 +306,10 @@ function visual(file,at,to,size=1,loop=null,miss=false,delay=0) {
 function changes(r) {
   const list=[];
   const add=(key,value,type="add")=>list.push({key,value:String(value),type,priority:20});
+  if (Array.isArray(r.weaponResistance)) for (const type of new Set(r.weaponResistance)) {
+    if (globalThis.CONFIG?.DND5E?.damageTypes?.[type]?.isPhysical)
+      add("system.traits.dr.value",weaponKey(type));
+  }
   if (r.ac) add("system.attributes.ac.bonus",Number(r.ac));
   if (r.armor) add("system.attributes.ac.calc","mage","override");
   if (r.noReaction) add("flags.bg3-hud.bonus.reaction",-1);
@@ -511,16 +515,48 @@ Hooks.on("dnd5e.rollSavingThrow",(rolls,c)=>{
   const a=c.subject?.actor??c.subject;
   for (const e of modifiers(a)) if (flag(e).r.onceSave && e.isOwner) e.delete().catch(warn);
 });
-Hooks.on("dnd5e.preCalculateDamage",(a,damages,options)=>{
-  if (!Array.isArray(damages)) return;
-  for (const e of modifiers(a)) {
-    const types=flag(e).r.weaponResistance;
-    if (!Array.isArray(types)) continue;
-    const subject=options?.subject??options?.originatingMessage?.activity??options?.originatingMessage?.item;
-    const weapon=subject?.item?.type==="weapon" || subject?.type==="weapon" || ["mwak","rwak"].includes(subject?.actionType);
-    for (const d of damages) if (types.includes(d.type) && !a.system.traits?.dr?.value?.has(d.type) &&
-      (weapon || d.properties?.has?.("weapon"))) d.value=Math.floor(d.value/2);
+// Дополнительные типы сопротивления dnd5e. Система сама учитывает уже
+// имеющееся сопротивление, иммунитет, уязвимость и округление.
+const weaponKey=type=>"gmhubWeapon_"+type;
+const weaponHits=new WeakSet();
+function hasProperty(d,key) {
+  return d.properties?.has?.(key) || d.properties?.includes?.(key);
+}
+function registerWeaponTypes() {
+  const config=globalThis.CONFIG?.DND5E;
+  if (!config?.damageResistanceTypes) return;
+  for (const [type,info] of Object.entries(config.damageTypes)) {
+    if (!info.isPhysical) continue;
+    config.damageResistanceTypes[weaponKey(type)]??={
+      label:game.i18n.localize(info.label)+" (оружие)",icon:info.icon,
+      filter:{check:d=>d.type===type && !hasProperty(d,"falling") &&
+        (weaponHits.has(d) || hasProperty(d,"weapon"))}
+    };
   }
+}
+Hooks.on("setup",registerWeaponTypes);
+function fromWeapon(options) {
+  const msg=options.originatingMessage,midi=options.midi;
+  const ref=midi?.workflow??options.workflow;
+  const workflowId=typeof ref==="string"?ref:midi?.workflowId??options.workflowId;
+  const workflow=workflowId?globalThis.MidiQOL?.Workflow?.getWorkflow?.(workflowId)??ref:ref;
+  const sources=[options.subject,options.activity,options.item,workflow?.activity,workflow?.item,
+    midi?.activity,midi?.item,midi,msg?.activity,msg?.item,msg?.system?.item];
+  const matches=s=>s?.type==="weapon" || s?.item?.type==="weapon" ||
+    ["mwak","rwak"].includes(s?.actionType) || s?.attack?.type?.classification==="weapon";
+  if (sources.some(matches)) return true;
+  if (msg) {
+    try {
+      if (matches(msg.getAssociatedItem?.()) || matches(msg.getAssociatedActivity?.())) return true;
+    } catch (error) {console.warn("gm-hub/combatSpells | Источник урона недоступен",error);}
+  }
+  const uuid=midi?.itemUuid??options.itemUuid;
+  return !!uuid && matches(foundry.utils.fromUuidSync(uuid,{strict:false}));
+}
+Hooks.on("dnd5e.preCalculateDamage",(a,damages,options={})=>{
+  if (!Array.isArray(damages) || !Array.from(a.system.traits?.dr?.value??[]).some(k=>k.startsWith("gmhubWeapon_"))) return;
+  // Метка действует только для копии пакета урона в текущем calculateDamage.
+  if (fromWeapon(options)) for (const d of damages) weaponHits.add(d);
 });
 GMHub.register({name:"combatSpells",local:{send,acceptSave,center,feet,penalty,armored},
-  onReady(){for (const c of game.combats) remember(c);for(const s of game.scenes) for(const t of s.tokens) rememberPosition(t);recoverZones().catch(warn);expire().catch(warn);}});
+  onReady(){registerWeaponTypes();for (const c of game.combats) remember(c);for(const s of game.scenes) for(const t of s.tokens) rememberPosition(t);recoverZones().catch(warn);expire().catch(warn);}});
