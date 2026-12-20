@@ -1,5 +1,5 @@
 // ══════════════════════════════════════════════════════════
-//  GM Hub — подмодуль "durations"  v1.1.1
+//  GM Hub — подмодуль "durations"  v1.1.2
 //
 //  Сроки эффектов, которые dnd5e/DAE сами не снимают, — на КЛИЕНТЕ ГМА.
 //  Раньше это жило в макросах (хук + setInterval у кастера) и умирало
@@ -49,7 +49,7 @@
 
 import GMHub from "../core.js";
 
-const VERSION  = "1.1.1";
+const VERSION  = "1.1.2";
 const SCOPE    = "gm-hub";
 const KEY      = "dur";
 const SWEEP_MS = 5000;
@@ -139,6 +139,8 @@ function link(data, opts = {}) {
     const on = opts.expire.on === "turnStart" ? "turnStart" : "turnEnd";
     const info = sourceInfo(src);
     const nextEnd = on === "turnEnd" && opts.expire.next && info.combatId;
+    // В бою сроком управляет только GM Hub. У v14 собственный отсчёт раундов.
+    if (nextEnd) out.duration={value:null,expiry:null};
     dur.expire = {
       ...info, on,
       ticks: nextEnd ? 1 : Number.isInteger(opts.expire.ticks) ? opts.expire.ticks : ticksFor(src, on),
@@ -307,9 +309,13 @@ async function onUpdateCombat(combat, changed) {
 
   const key = `${combat.round}:${combat.turn}`;
   const prev = lastCombatant.get(combat.id);
-  if (prev?.key === key) return;                            // хук приходит дважды
+  const started = combat.combatant;
+  // На границе раундов сначала может прийти только round либо промежуточный
+  // пустой turn. Сохраняем предыдущего участника до фактической передачи хода.
+  if (!started || (prev?.key === key && prev.id===started.id)) return;
   const endedId = prev?.id ?? combat.previous?.combatantId ?? null;
-  const started = combat.combatant ?? null;
+  const soloRound = combat.combatants.size === 1 && combat.round > prev?.round;
+  const newTurn = started.id !== endedId || soloRound;
   lastCombatant.set(combat.id, { id: started?.id ?? null, round: combat.round, key });
   const ended = endedId ? combat.combatants.get(endedId) : null;
 
@@ -317,9 +323,11 @@ async function onUpdateCombat(combat, changed) {
     const exp = d.expire;
     if (!exp) continue;
     if (exp.combatId !== combat.id) continue;
+    // Обновление одного номера раунда не начинает и не заканчивает ход.
+    if (exp.waitForStart!=null && !newTurn) continue;
     // Не тратим тик в ход наложения. Фаза хранится в самом эффекте и переживает F5.
     if (exp.waitForStart) {
-      if (isSource(started,exp) && (!isSource(ended,exp) || prev?.round !== combat.round)) {
+      if (isSource(started,exp)) {
         try { await e.update({ [`flags.${SCOPE}.${KEY}.expire.waitForStart`]: false }); }
         catch (err) { WARN("начало следующего хода:",err); }
       }
@@ -401,6 +409,11 @@ Hooks.on("deleteActiveEffect", (effect) => {
   if (!iAmGM()) return;
   tracked.delete(effect.uuid);
   clearTimer(effect.uuid);
+  const exp=effect.flags?.[SCOPE]?.[KEY]?.expire;
+  if (exp?.waitForStart!=null && !ending.has(effect.uuid)) {
+    const combat=game.combats.get(exp.combatId);
+    LOG("Удаление вне durations",effect.name,{round:combat?.round,turn:combat?.turn,waitForStart:exp.waitForStart});
+  }
   if (effect.flags?.[SCOPE]?.[KEY]) onEnded(effect).catch(e => WARN("хвосты:", e));
   if (isConcEffect(effect) && effect.parent?.documentName === "Actor") {
     onConcentrationLost(effect.parent, effect.id).catch(e => WARN("концентрация:", e));
