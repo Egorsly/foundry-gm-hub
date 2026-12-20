@@ -1,4 +1,5 @@
 import GMHub from "../core.js";
+import { createAreaBurst } from "./area-burst.js?v=3.1.6";
 
 // Item Macro задаёт параметры. В чате передаются данные, никогда не код.
 const scope="gm-hub", key="combatSpell";
@@ -26,6 +27,7 @@ function inside(t,point,r) {
   const y=Math.max(0,Math.abs(c.y-point.y)-Math.max(0,t.height-1)*d/2);
   return (r.square?Math.max(x,y):Math.hypot(x,y))<=diameter(t.parent,r)/2+0.01;
 }
+const areaBurst=createAreaBurst({hub:GMHub,kit,inside});
 function areaTargets(src,p) {
   const r=p.rules.combat;
   return Array.from(src.parent.tokens).filter(t=>t.actor && (!r.excludeSelf || t.uuid!==src.uuid) && inside(t,p.point,r));
@@ -266,7 +268,10 @@ async function confirm(msg,p,checks) {
     await src.parent.updateEmbeddedDocuments("Token",p.moves,{animate:false,teleport:true});
     for (const t of targets) visual(r.fx[1],t.object,null,t.width*1.7);
   } else {
-    if (r.radius) {
+    if (r.radius && r.burst) {
+      // Ошибка визуального слоя не должна прерывать применение после оплаты.
+      try {areaBurst.broadcast(src,targets,checks,p);} catch(e) {console.warn("gm-hub/combatSpells | burst",e);}
+    } else if (r.radius) {
       if (r.fx[1]) visual(r.fx[1],src.object,p.point);
       visual(r.fx[0],p.point,null,diameter(src.parent,r)/src.parent.grid.size);
     }
@@ -565,5 +570,5 @@ Hooks.on("dnd5e.preCalculateDamage",(a,damages,options={})=>{
   // Метка действует только для копии пакета урона в текущем calculateDamage.
   if (fromWeapon(options)) for (const d of damages) weaponHits.add(d);
 });
-GMHub.register({name:"combatSpells",local:{send,acceptSave,center,feet,penalty,armored},
-  onReady(){registerWeaponTypes();for (const c of game.combats) remember(c);for(const s of game.scenes) for(const t of s.tokens) rememberPosition(t);recoverZones().catch(warn);expire().catch(warn);}});
+GMHub.register({name:"combatSpells",local:{areaBurst:()=>true,send,acceptSave,center,feet,penalty,armored},
+  onReady(){areaBurst.register();registerWeaponTypes();for (const c of game.combats) remember(c);for(const s of game.scenes) for(const t of s.tokens) rememberPosition(t);recoverZones().catch(warn);expire().catch(warn);}});

@@ -2,7 +2,7 @@
   "id": "gm-hub",
   "title": "GM Hub (ядро + подмодули) (v14)",
   "description": "Единый модуль-хаб для макросов: ядро с роутингом через socketlib, общее окно настроек и автономные подмодули (свет, звук, акторы, картинки, токены, призыв, дикая форма, боевые стили, эффекты цели, области, телепорт, общие функции макросов kit, сроки эффектов durations, Шокирующий удар stunning, персональная невидимость hiddenFrom, полёт токена flight, карточки «ГМ применяет кнопкой» cards).",
-  "version": "3.1.5",
+  "version": "3.1.6",
   "authors": [
     {
       "name": "Егор + Claude"
@@ -48,5 +48,5 @@
   "styles": [],
   "url": "https://github.com/Egorsly/foundry-gm-hub",
   "manifest": "https://github.com/Egorsly/foundry-gm-hub/releases/latest/download/module.json",
-  "download": "https://github.com/Egorsly/foundry-gm-hub/releases/download/v3.1.5/gm-hub.zip"
+  "download": "https://github.com/Egorsly/foundry-gm-hub/releases/download/v3.1.6/gm-hub.zip"
 }

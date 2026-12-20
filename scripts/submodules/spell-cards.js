@@ -1,8 +1,8 @@
-import { installSlowVisuals } from "./slow-visuals.js?v=3.1.5";
-import { createSaveRequests } from "./save-requests.js?v=3.1.5";
-// GM Hub 3.1.5 · PHB 2014 · запрос игрока → расчёт ГМа → отдельное подтверждение.
+import { installSlowVisuals } from "./slow-visuals.js?v=3.1.6";
+import { createSaveRequests } from "./save-requests.js?v=3.1.6";
+// GM Hub 3.1.6 · PHB 2014 · запрос игрока → расчёт ГМа → отдельное подтверждение.
 import GMHub from "../core.js";
-import { animate, loopName } from "./spell-fx.js?v=3.1.5";
+import { animate, loopName } from "./spell-fx.js?v=3.1.6";
 
 const scope = "gm-hub", key = "spellCard";
 const kit = () => GMHub.lib("kit"), durations = () => GMHub.lib("durations");
