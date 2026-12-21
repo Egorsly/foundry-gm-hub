@@ -844,7 +844,7 @@ async function transformActor(payload = {}) {
   await playTransformAnimation(toks);
 
   const hp = beast.system?.attributes?.hp ?? {};
-  await ChatMessage.create({
+  await ChatMessage.create({ flags:{"gm-hub":{notice:true}},
     speaker: { alias: "Дикая форма" },
     content: `
       <div style="border-left:3px solid #4caf50;padding-left:8px">
@@ -932,7 +932,7 @@ async function revertActor(beast, { overflow = 0, userId, reason = "manual" } = 
   const dmgLine = overflow > 0
     ? `<p style="margin:0;font-size:11px;color:#c06a6a">Избыточный урон перенесён на друида: <b>${overflow}</b>.</p>`
     : "";
-  await ChatMessage.create({
+  await ChatMessage.create({ flags:{"gm-hub":{notice:true}},
     speaker: { alias: "Дикая форма" },
     content: `
       <div style="border-left:3px solid #8a2be2;padding-left:8px">

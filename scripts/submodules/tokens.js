@@ -229,7 +229,7 @@ Hooks.on("renderChatMessageHTML", (message, element) => {
       [`flags.${PFLAG}.storedPath`]: path,
     });
 
-    ChatMessage.create({
+    ChatMessage.create({ flags:{"gm-hub":{notice:true}},
       content: `<p><b>${data.targetName}</b> превращается в <b>${data.form.name}</b>!</p>`,
       speaker: { alias: "Превращение" },
     });
@@ -262,7 +262,7 @@ Hooks.on("renderChatMessageHTML", (message, element) => {
            <i class="fas fa-undo"></i> Облик возвращён.</p>`),
       [`flags.${PFLAG}.status`]: "reverted",
     });
-    ChatMessage.create({
+    ChatMessage.create({ flags:{"gm-hub":{notice:true}},
       content: `<p><b>${data.targetName}</b> возвращается в исходный облик.</p>`,
       speaker: { alias: "Превращение" },
     });

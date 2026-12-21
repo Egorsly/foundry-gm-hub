@@ -50,7 +50,7 @@ async function endBody(doc) {
 }
 async function card(text) {
   log(text);
-  await ChatMessage.create({ content: `<p><b>Пляшущая рапира.</b> ${text}</p>` });
+  await ChatMessage.create({ flags:{"gm-hub":{notice:true}}, content: `<p><b>Пляшущая рапира.</b> ${text}</p>` });
 }
 async function drop(t, reason) {
   await endBody(t);

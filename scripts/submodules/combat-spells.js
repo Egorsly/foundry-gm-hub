@@ -167,7 +167,8 @@ function attackResult(src,t,p,rolls) {
     const value=hit?rolls[shot.damage]?.total:0;
     if (!integer(value,0,1000)) fail("Нет урона атаки.");
     const bonus=hit && shot.hex!=null && cards().hexOn(src,t)?rolls[shot.hex]?.total:0;
-    hits.push({hit,crit,value,bonus,text:attack.total+" против КД "+ac+" · "+(crit?"крит":hit?"попадание":"промах")+
+    hits.push({hit,crit,value,bonus,dice:GMHub.lib("cardUI")?.details(rolls[shot.damage]),
+      hexDice:GMHub.lib("cardUI")?.details(rolls[shot.hex]),text:attack.total+" против КД "+ac+" · "+(crit?"крит":hit?"попадание":"промах")+
       (hit?" · "+value+" "+r.damage+(bonus?" + "+bonus+" некротического":""):"")});
   }
   return {hits,pass:!hits.some(h=>h.hit),text:hits.map(h=>h.text).join(" / ")};
@@ -183,6 +184,7 @@ async function calculate(msg,p,modes) {
     if (msg.rolls[0]?.total!==p.value || !integer(p.value,0,1000)) fail("Проверьте бросок урона.");
   }
   p.results=[];
+  if (!r.attack && r.damage) p.damageDice=GMHub.lib("cardUI")?.details(msg.rolls[0]);
   for (const [i,t] of targets.entries()) {
     if (r.attack) {p.results.push(attackResult(src,t,p,msg.rolls));continue;}
     if (r.teleport && p.moves) {p.results.push({text:"Перенос",amount:0});continue;}
@@ -214,6 +216,14 @@ async function calculate(msg,p,modes) {
   const result=await send(p);
   for (const v of p.results) if (v.waiting) await cards().saves.ask(result,v.waiting,r.name,p.targets[v.waiting.index].name);
 }
+// Для атак броски уже в сообщении заклинателя. ГМ автоматически сверяет их с КД.
+// calculate только публикует результат. Применение остаётся отдельной кнопкой ГМа.
+Hooks.on("createChatMessage",msg=>{
+  const p=flag(msg);
+  if (!gm() || !p?.rules?.combat?.attack || p.results || p.trigger || state(msg)) return;
+  if (foundry.utils.fromUuidSync(p.src)?.parent!==canvas.scene) return;
+  return once("msg/"+msg.id,()=>calculate(msg,clone(p),[]));
+});
 Hooks.on("renderChatMessageHTML",function renderCombat(msg,html){
   if (!gm() || !flag(msg)) return;
   const p=clone(flag(msg)),r=validateRule(p);
@@ -223,8 +233,12 @@ Hooks.on("renderChatMessageHTML",function renderCombat(msg,html){
   const panel=document.createElement("section");panel.className="combat-spells";root.append(panel);
   const line=text=>{const el=document.createElement("div");el.textContent=text;panel.append(el);return el;};
   if (state(msg)) {
+    if (p.results && msg.author?.isGM) for (const [i,v] of p.results.entries()) {
+      const row=line(p.targets[i].name+" · "+v.text);
+      GMHub.lib("cardUI")?.target(row,p.targets[i],v,r.save);
+    }
     line(state(msg));
-    if (state(msg)==="Подтверждено" && msg.author?.isGM && r.move && !p.trigger) {
+    if (String(state(msg)).startsWith("Подтверждено") && msg.author?.isGM && r.move && !p.trigger) {
       const button=document.createElement("button");button.type="button";button.textContent="Нарушена граница";
       button.onclick=()=>once("boundary/"+msg.id,async()=>{
         const t=await resolve(p.targets[0].uuid);
@@ -236,7 +250,7 @@ Hooks.on("renderChatMessageHTML",function renderCombat(msg,html){
     }
     return;
   }
-  const controls=[],checks=[];
+  const controls=[],checks=[],view=GMHub.lib("cardUI");
   const button=(label,fn)=>{
     const b=document.createElement("button");b.type="button";b.textContent=label;panel.append(b);
     b.onclick=event=>{event.preventDefault();event.stopPropagation();return once("msg/"+msg.id,async()=>{if (gm() && !state(msg)) await fn();});};
@@ -251,8 +265,10 @@ Hooks.on("renderChatMessageHTML",function renderCombat(msg,html){
     const src=foundry.utils.fromUuidSync(p.src);
     if (src?.parent===canvas.scene) p.targets=areaTargets(src,p).map(ref);
   }
+  if (p.targets.length) line("Цели").className="gh-title";
   for (const [i,t] of p.targets.entries()) {
     const v=p.results?.[i], el=line(t.name+(v?" · "+v.text:""));
+    view?.result(root,panel,el,t,i,r,v,p);
     if (!p.results && r.save) {
       const select=document.createElement("select");
       for (const [id,label] of Object.entries(cards().saves.labels)) select.add(new Option(label,id));
@@ -263,11 +279,13 @@ Hooks.on("renderChatMessageHTML",function renderCombat(msg,html){
     }
   }
   if (!p.results && r.radius && !r.zone) button("Обновить цели",()=>{panel.remove();renderCombat(msg,html);});
-  if (!p.results) button(r.save?"Бросить спасброски":"Проверить",()=>calculate(msg,p,controls.map(s=>s.value)));
-  else if (!p.results.some(v=>v.waiting)) button("Подтвердить применение",()=>once("cast/"+p.actor,()=>confirm(msg,p,checks.map(c=>c.checked))));
+  if (!p.results) button(r.save?"Бросить спасброски":r.attack?"Сверить атаки с КД":"Проверить",()=>calculate(msg,p,controls.map(s=>s.value)));
+  else if (!p.results.some(v=>v.waiting)) button("Подтвердить применение",()=>once("cast/"+p.actor,()=>confirm(msg,p,checks.map(c=>c.checked),view?.snapshot(root))));
   button("Отклонить",async()=>{await msg.setFlag(scope,"spellState","Отклонено");if(p.results) {await notifyCaster(p,false);await cards().saves.cancel(msg);}});
 });
-async function confirm(msg,p,checks) {
+async function confirm(msg,p,checks,factor=()=>1) {
+  const view=GMHub.lib("cardUI");
+  const adjusted=(i,value)=>view?.amount(value,factor(i,p.rules.combat.damage))??value;
   if (!gm() || state(msg) || !msg.author?.isGM || p.results.some(v=>v.waiting)) return;
   const priorMoves=JSON.stringify(p.moves);
   const {src,targets,cost,link,binding}=await context(p,msg.author),r=p.rules.combat;
@@ -308,13 +326,13 @@ async function confirm(msg,p,checks) {
         for (const [j,h] of v.hits.entries()) {
           visual(r.fx[0],src.object,t.object,1,null,!h.hit,j*250);
           if (h.hit) {
-            await damage(a,h.value,r.damage);
-            if (h.bonus && cards().hexOn(src,t)) await cards().bonus(src,t,h.bonus);
+            await damage(a,adjusted(i,h.value),r.damage);
+            if (h.bonus && cards().hexOn(src,t)) await cards().bonus(src,t,h.bonus,factor(i,"necrotic"));
           }
         }
       } else {
         if (!r.radius && !t.hidden) visual(r.fx[0],r.beam?src.object:t.object,r.beam?t.object:null,t.width*1.6);
-        if (v.amount) await damage(a,v.amount,r.damage);
+        if (v.amount) await damage(a,adjusted(i,v.amount),r.damage);
       }
       if (p.trigger && (r.endAlways || (v.pass && r.endSave))) {
         if (cards().meta(link)?.anchor) await cards().endConcentration(link);
@@ -325,7 +343,7 @@ async function confirm(msg,p,checks) {
       if (!v.pass && r.effect && !r.teleport) await applyEffect(src,t,p,anchor??link,binding);
     }
   }
-  await msg.setFlag(scope,"spellState","Подтверждено");
+  await msg.setFlag(scope,"spellState","Подтверждено"+(factor.note?.(p.targets,checks)??""));
   if (p.notify) await notifyCaster(p,true,targets.filter((t,i)=>checks[i]===false && !t.hidden).map(t=>t.id));
 
 }
@@ -429,7 +447,7 @@ async function reportPosition(info,t) {
   if (!src?.actor) return;
   const point=center(t);
   const label=canvas.scene===t.parent?canvas.grid.getOffset(point):null;
-  await ChatMessage.create({whisper:game.users.filter(u=>u.isGM || src.actor.testUserPermission(u,"OWNER")).map(u=>u.id),
+  await ChatMessage.create({flags:{[scope]:{notice:true}},whisper:game.users.filter(u=>u.isGM || src.actor.testUserPermission(u,"OWNER")).map(u=>u.id),
     content:"<b>"+esc(info.name)+"</b> · "+esc(t.name)+" · "+esc(t.parent.name)+
       (label?" · ряд "+(label.i+1)+", столбец "+(label.j+1):" · "+Math.round(point.x)+", "+Math.round(point.y))});
 }

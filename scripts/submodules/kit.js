@@ -223,7 +223,7 @@ function hubMod(name) {
 function gmCard(html, { speaker = null, label = "" } = {}) {
   const gms = game.users.filter(u => u.isGM && u.active).map(u => u.id);
   if (!gms.length) return;
-  ChatMessage.create({
+  ChatMessage.create({ flags:{"gm-hub":{notice:true}},
     whisper: gms,
     speaker: speaker ?? ChatMessage.getSpeaker(),
     content: `<div style="border-left:3px solid #8a2be2;padding-left:8px">${label ? `<b>${label}:</b> ` : ""}${html}</div>`,
@@ -344,7 +344,7 @@ function fireSave({ source, targets, dc, ability, name, img, label, damage = nul
       .catch(err => WARN("воркфлоу спасброска:", err));
   } catch (err) {
     WARN("MIDI-карточка не вышла, прошу бросок текстом:", err);
-    ChatMessage.create({
+    ChatMessage.create({ flags:{"gm-hub":{notice:true}},
       speaker: ChatMessage.getSpeaker({ token: source.document }),
       content: `<div style="border-left:3px solid #8a2be2;padding-left:8px"><b>${label ?? name}</b><br>
         ${list.map(t => `<b>${t.name}</b>`).join(", ")}: спасбросок <b>${ability.toUpperCase()}</b>, СЛ <b>${dc}</b>.

@@ -1,0 +1,208 @@
+import GMHub from "../core.js";
+
+// Только представление и выбор ГМа. Исходные броски в сообщении не меняются.
+const scope="gm-hub", factors=[0,0.25,0.5,1,2], labels=["0","¼","½","1","2"];
+const types={acid:"Кислота",cold:"Холод",fire:"Огонь",force:"Силовое поле",lightning:"Электричество",
+  necrotic:"Некротический",poison:"Яд",psychic:"Психический",radiant:"Излучение",thunder:"Звук",
+  bludgeoning:"Дробящий",piercing:"Колющий",slashing:"Рубящий"};
+const node=(tag,cls,text)=>{
+  const el=document.createElement(tag);
+  el.className=cls;
+  if (text!=null) el.textContent=String(text);
+  return el;
+};
+const getDoc=id=>{try {return id && foundry.utils.fromUuidSync(id);} catch {return null;}};
+const picks=new WeakMap();
+function amount(value,factor=1) {
+  return Math.floor(Number(value)*(factors.includes(factor)?factor:1));
+}
+function pick(root,i,type) {
+  return picks.get(root)?.get(i)?.get(type)??1;
+}
+function icon(path) {
+  const img=node("img","gh-icon");
+  img.src=path;img.alt="";
+  return img;
+}
+function snapshot(root) {
+  const values=new Map();
+  for (const [i,group] of picks.get(root)??[]) values.set(i,new Map(group));
+  const factor=(i,type)=>values.get(i)?.get(type)??1;
+  factor.note=(targets,selected)=>{
+    const notes=[];
+    for (const [i,group] of values) {
+      if (!targets[i] || selected[i]===false) continue;
+      for (const [type,f] of group) if (f!==1)
+        notes.push(targets[i].name+" · "+(types[type]??type)+" ×"+labels[factors.indexOf(f)]);
+    }
+    return notes.length?" · "+notes.join(" · "):"";
+  };
+  return factor;
+}
+function skin(box,p) {
+  if (!box || box.classList.contains("gh-card")) return;
+  box.classList.add("gh-card");
+  const src=getDoc(p?.src??p?.sourceTokenUuid);
+  const item=src?.actor?.items?.get(p?.itemId??p?.itemUse?.itemId);
+  if (item?.img) box.prepend(icon(item.img));
+}
+function details(roll) {
+  const dice=roll?.dice?.flatMap(d=>d.results?.filter(r=>r.active!==false).map(r=>r.result)??[])??[];
+  return [roll?.formula,dice.length?"["+dice.join(", ")+"]":""].filter(Boolean).join(" ");
+}
+function target(row,t,result,save) {
+  row.classList.add("gh-target");
+  const token=getDoc(t.uuid??t.tokenUuid);
+  if (token?.texture?.src && !/\.(webm|mp4)(\?|$)/i.test(token.texture.src)) row.prepend(icon(token.texture.src));
+  const ac=token?.actor?.system?.attributes?.ac?.value;
+  if (!save && Number.isFinite(ac) && !result?.hits?.some(h=>h.text)) row.append(node("span","gh-ac","КД "+ac));
+  if (!result) return;
+  const hits=result.hits;
+  const landed=hits?.filter(h=>h.hit).length;
+  const mark=result.waiting?"Ждём":hits?landed?(hits.some(h=>h.crit)?"Крит":"Попадание")+
+    (hits.length>1?" "+landed+"/"+hits.length:""):"Промах":
+    /иммунитет/i.test(result.text)?"Иммунитет":save?result.pass?"Успех":"Провал":"";
+  if (mark) {
+    row.classList.add(result.waiting?"gh-wait":(hits?!result.pass:result.pass)?"gh-good":"gh-bad");
+    row.append(node("strong","gh-mark",mark));
+  }
+}
+function controls(root,parent,i,parts,locked=false) {
+  const groups=new Map();
+  for (const part of parts) {
+    if (!part.type || !(part.value>0) || !Number.isFinite(Number(part.value))) continue;
+    if (!groups.has(part.type)) groups.set(part.type,[]);
+    groups.get(part.type).push(part);
+  }
+  if (!groups.size) return;
+  if (!picks.has(root)) picks.set(root,new Map());
+  const choices=new Map();
+  picks.get(root).set(i,choices);
+  const block=node("div","gh-damage");
+  block.append(node("div","gh-title","Урон"));
+  parent.append(block);
+  const total=node("div","gh-total");
+  const update=()=>{
+    const sum=parts.reduce((s,p)=>s+(p.value>0?amount(p.value,choices.get(p.type)):0),0);
+    total.textContent="До сопротивлений · "+sum;
+  };
+  for (const [type,list] of groups) {
+    const title=types[type]??type;
+    const detail=node("details","gh-detail"), summary=node("summary",""), value=node("strong","");
+    summary.append(node("span","",title),value);
+    detail.append(summary);
+    const lines=list.map(p=>node("div","gh-part"));
+    detail.append(...lines);
+    const bar=node("div","gh-bar");
+    bar.append(node("small","","Урон ×"));
+    const buttons=factors.map((f,j)=>{
+      const btn=node("button","",labels[j]);
+      btn.type="button";btn.title=title+" × "+labels[j];btn.disabled=locked;
+      btn.onclick=ev=>{ev.preventDefault();ev.stopPropagation();select(f);};
+      bar.append(btn);
+      return btn;
+    });
+    function select(f) {
+      choices.set(type,f);
+      buttons.forEach((b,j)=>b.setAttribute("aria-pressed",String(factors[j]===f)));
+      const base=list.reduce((s,p)=>s+Number(p.value),0);
+      const adjusted=list.reduce((s,p,j)=>{
+        const n=amount(p.value,f);
+        lines[j].textContent=[p.label,p.dice,p.base!=null && p.base!==p.value?"Бросок "+p.base:"",p.value+" × "+f+" → "+n].filter(Boolean).join(" · ");
+        return s+n;
+      },0);
+      value.textContent=f===1?String(base):base+" → "+adjusted;
+      update();
+    }
+    block.append(detail,bar);
+    select(1);
+  }
+  block.append(total);
+}
+function result(root,panel,row,t,i,r,v,p) {
+  target(row,t,v,r.save);
+  if (!v || p.results.some(x=>x.waiting) || v.apply===false || ["word","pulse"].includes(p.id)) return;
+  const parts=v.hits?v.hits.flatMap((h,j)=>h.hit?[
+    {type:r.damage,value:h.value,label:"Луч "+(j+1),dice:h.dice},
+    {type:"necrotic",value:h.bonus,label:"Сглаз "+(j+1),dice:h.hexDice}
+  ]:[]):[{type:r.damage,value:v.amount??v.value,base:p.value??p.roll,dice:p.damageDice??p.dice,label:r.save?"После спасброска":"Урон"}];
+  controls(root,panel,i,parts);
+}
+function legacy(root,card,locked) {
+  const box=root.querySelector(".message-content")??root;
+  skin(box,card);
+  if (!game.user.isGM || locked || box.querySelector(".gh-legacy")) return;
+  const block=node("div","gh-legacy");
+  block.append(node("div","gh-title","Цели"));
+  for (const [i,t] of (card.targets??[]).entries()) {
+    const row=node("div","",t.name);
+    const check=[...box.querySelectorAll("[data-gmhub-target]")].find(el=>el.dataset.gmhubTarget===t.key);
+    if (check) row.prepend(check);
+    const hits=t.blast?.hits??(t.blast?[{hit:!!t.damage?.length}]:null);
+    target(row,t,hits?{hits,pass:!hits.some(h=>h.hit)}:null,false);
+    block.append(row);
+    controls(root,block,i,(t.damage??[]).flatMap((d,j)=>[
+      {...d,label:(t.blast?"Луч ":"Часть ")+(d.index??j+1)},
+      {type:"necrotic",value:d.hex,label:"Сглаз "+(d.index??j+1),dice:d.hexDice}
+    ]));
+  }
+  const btn=box.querySelector("[data-gmhub-apply]");
+  if (btn) btn.before(block);else box.append(block);
+}
+
+// Ожидание принадлежит только вкладке заклинателя. В чат не передаётся функция.
+const pending=new Map();
+function attack(title,lines) {
+  const id=foundry.utils.randomID(),user=game.user.id;
+  const esc=s=>foundry.utils.escapeHTML(String(s));
+  return new Promise((resolve,reject)=>{
+    const entry={user,finish:async(ok,label)=>{
+      if (!pending.delete(id)) return;
+      clearTimeout(entry.timer);
+      resolve(ok);
+      try {await entry.msg?.setFlag(scope,"attackStatus",label);} catch(e){console.warn("gm-hub/attack",e);}
+    }};
+    pending.set(id,entry);
+    entry.timer=setTimeout(()=>entry.finish(false,"Время вышло"),180000);
+    Promise.resolve().then(()=>ChatMessage.create({
+      whisper:[user],content:"<h3>"+esc(title)+"</h3>"+lines.map(s=>"<div>"+esc(s)+"</div>").join(""),
+      flags:{[scope]:{attackPrompt:id}}
+    })).then(msg=>{
+      entry.msg=msg;
+      if (!msg) entry.finish(false,"Отменено");
+    }).catch(err=>{clearTimeout(entry.timer);pending.delete(id);reject(err);});
+  });
+}
+Hooks.on("deleteChatMessage",msg=>{
+  const entry=pending.get(msg.getFlag(scope,"attackPrompt"));
+  if (entry?.msg?.id===msg.id) {entry.msg=null;entry.finish(false);}
+});
+Hooks.on("renderChatMessageHTML",(msg,html)=>{
+  const f=msg.flags?.[scope];
+  if (msg.flags?.polymorph) skin((html[0]??html).querySelector(".message-content")??(html[0]??html));
+  if (!f || !(f.notice || f.attackPrompt || f.saveRequest || f.saveReply || f.spellCard || f.combatSpell || f.card)) return;
+  const root=html[0]??html,box=root.querySelector(".message-content")??root;
+  skin(box,f.combatSpell??f.spellCard??f.card);
+  if (f.saveReply) {
+    const parent=game.messages.get(f.saveReply);
+    const q=parent?.getFlag(scope,"saveRequest");
+    const total=msg.rolls?.[0]?.total;
+    if (q && Number.isFinite(total)) {
+      const pass=total>=q.dc;
+      box.append(node("strong","gh-target "+(pass?"gh-good":"gh-bad"),pass?"✓ Успех":"× Провал"));
+    }
+  }
+  if (!f.attackPrompt || msg.author?.id!==game.user.id) return;
+  const entry=pending.get(f.attackPrompt);
+  if (f.attackStatus || !entry) {box.append(node("div","gh-total",f.attackStatus??"Запустите предмет заново"));return;}
+  for (const ok of [true,false]) {
+    const btn=node("button","",ok?"Бросить атаку":"Отменить");
+    btn.type="button";
+    btn.onclick=ev=>{
+      ev.preventDefault();ev.stopPropagation();
+      if (entry.user===game.user.id && entry.msg?.id===msg.id) entry.finish(ok,ok?"Атака запрошена":"Отменено");
+    };
+    box.append(btn);
+  }
+});
+GMHub.register({name:"cardUI",local:{attack,details,result,target,legacy,pick,amount,snapshot,skin,controls}});

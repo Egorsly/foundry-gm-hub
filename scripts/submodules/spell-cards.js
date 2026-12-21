@@ -1,8 +1,8 @@
-import { installSlowVisuals } from "./slow-visuals.js?v=3.1.8";
-import { createSaveRequests } from "./save-requests.js?v=3.1.8";
-// GM Hub 3.1.8 · PHB 2014 · запрос игрока → расчёт ГМа → отдельное подтверждение.
+import { installSlowVisuals } from "./slow-visuals.js?v=3.2.0";
+import { createSaveRequests } from "./save-requests.js?v=3.2.0";
+// GM Hub 3.2.0 · PHB 2014 · запрос игрока → расчёт ГМа → отдельное подтверждение.
 import GMHub from "../core.js";
-import { animate, loopName } from "./spell-fx.js?v=3.1.8";
+import { animate, loopName } from "./spell-fx.js?v=3.2.0";
 
 const scope = "gm-hub", key = "spellCard";
 const kit = () => GMHub.lib("kit"), durations = () => GMHub.lib("durations");
@@ -647,7 +647,7 @@ Hooks.on("renderChatMessageHTML",function renderSpellCard(msg,html){
       renderSpellCard(msg,html);
     });
   }
-  const checks=[], modes=[];
+  const checks=[], modes=[],view=GMHub.lib("cardUI");
   if (!ready && !status(msg) && rule(p).save) for (const t of p.targets) {
     const row=document.createElement("label"), select=document.createElement("select");
     for (const [value,text] of Object.entries(saves.labels)) {
@@ -657,6 +657,7 @@ Hooks.on("renderChatMessageHTML",function renderSpellCard(msg,html){
     select.value="normal";
     modes.push(select);
     row.append(t.name+" · ",select);
+    view?.target(row,t,null,true);
     panel.append(row,document.createElement("br"));
   }
   if (ready) for (const [i,r] of p.results.entries()) {
@@ -665,7 +666,9 @@ Hooks.on("renderChatMessageHTML",function renderSpellCard(msg,html){
     cb.type="checkbox"; cb.checked=r.apply; cb.disabled=!r.apply || !!status(msg);
     checks.push(cb);
     row.append(cb,p.targets[i].name+" · "+r.text);
-    panel.append(row,document.createElement("br"));
+    panel.append(row);
+    if (!status(msg)) view?.result(box,panel,row,p.targets[i],i,rule(p),r,p);
+    else view?.target(row,p.targets[i],r,rule(p).save);
   }
   if (status(msg)) {
     panel.append(String(status(msg)));
@@ -694,7 +697,7 @@ Hooks.on("renderChatMessageHTML",function renderSpellCard(msg,html){
   }
   const emptyCube=p.cubeCenter && !p.targets.length;
   const action=emptyCube?(ready?"Подтвердить расход":"Проверить область"):
-    ready?"Подтвердить применение":p.id==="poly"?"Согласие или спасбросок":rule(p).save?"Бросить":"Проверить цели";
+    ready?"Подтвердить применение":p.id==="poly"?"Согласие или спасбросок":rule(p).save?"Бросить спасброски":"Проверить цели";
   button(action,async()=>{
     if (!ready) {
       if (p.revert || p.results) fail("Недопустимый запрос.");
@@ -707,6 +710,7 @@ Hooks.on("renderChatMessageHTML",function renderSpellCard(msg,html){
       copy.source=source.name;
       for (const t of copy.targets) t.name=(await resolve(t.uuid))?.name;
       if (!["pulse","bonus","transfer"].includes(copy.id)) copy.anchor=null;
+      if (copy.roll!=null) copy.damageDice=view?.details(msg.rolls?.[0]);
       if (!await calculate(copy,modes.map(s=>s.value)) || !gm() || status(msg)) return;
       await msg.setFlag(scope,"spellState","Подготовка результата · повтор заблокирован");
       if (!gm()) fail("Активный ГМ сменился.");
@@ -721,11 +725,11 @@ Hooks.on("renderChatMessageHTML",function renderSpellCard(msg,html){
     }
     const selected=checks.map((c,i)=>c.checked && p.results[i].apply);
     if (!selected.some(Boolean) && p.results.some(r=>r.apply)) fail("Отметьте цели или отмените запрос.");
-    await single("cast/"+p.actor,()=>confirmSpell(msg,p,selected));
+    await single("cast/"+p.actor,()=>confirmSpell(msg,p,selected,view?.snapshot(box)));
   });
   button("Отклонить",()=>msg.setFlag(scope,"spellState","Отклонено"));
 });
-async function confirmSpell(msg,p,selected) {
+async function confirmSpell(msg,p,selected,factor=()=>1) {
   if (!gm() || !msg.author?.isGM || status(msg)) return;
   if (p.results?.some(r=>r.waiting)) fail("Дождитесь всех спасбросков.");
   if (p.id==="bonus" && !globalThis.MidiQOL?.DamageOnlyWorkflow) fail("Включите MIDI для Сглаза.");
@@ -770,12 +774,12 @@ async function confirmSpell(msg,p,selected) {
     for (const [i,t] of targets.entries()) {
       if (!selected[i]) continue;
       if (!gm()) fail("Активный ГМ сменился.");
-      await applyOne(p,src,t,p.results[i],anchor,ctx.beast);
+      await applyOne(p,src,t,p.results[i],anchor,ctx.beast,factor(i,rule(p).damage));
       if (!area && !(p.cubeCenter && t.hidden)) animate(p,src,t,p.results[i],anchor);
     }
 
   }
-  await msg.setFlag(scope,"spellState",selected.some(Boolean)?"Подтверждено · "+p.targets.filter((_,i)=>selected[i]).map(t=>t.name).join(", "):"Без эффекта");
+  await msg.setFlag(scope,"spellState",selected.some(Boolean)?"Подтверждено · "+p.targets.filter((_,i)=>selected[i]).map(t=>t.name).join(", ")+(factor.note?.(p.targets,selected)??""):"Без эффекта");
 }
 async function endConcentration(effect) {
   const a=effect.parent;
@@ -833,17 +837,18 @@ function changes(id,p) {
     default:return [];
   }
 }
-async function applyOne(p,src,t,r,anchor,beast) {
+async function applyOne(p,src,t,r,anchor,beast,factor=1) {
   let id=p.id;
   const a=t.actor;
   if (id==="pulse" && p.turn) await anchor.update({"flags.gm-hub.spell.pulse":p.turn});
   if (id==="word" || id==="pulse") return a.applyDamage([{type:rule(p).damage,value:r.value}]);
   if (id==="hands" || id==="whisper") {
-    await a.applyDamage([{type:rule(p).damage,value:r.value,properties:new Set(["mgc"])}]);
+    const value=GMHub.lib("cardUI")?.amount(r.value,factor)??r.value;
+    if (value>0) await a.applyDamage([{type:rule(p).damage,value,properties:new Set(["mgc"])}]);
     if (id==="whisper" && !r.pass) ui.notifications.info(t.name+" · если есть реакция, потратьте её на бегство.");
     return;
   }
-  if (id==="bonus") return bonus(src,t,p.roll);
+  if (id==="bonus") return bonus(src,t,p.roll,factor);
   if (id==="aura") return;
   if (id==="poly") return transform(p,src,t,anchor,beast);
   if (id==="transfer") {
@@ -876,12 +881,14 @@ async function applyOne(p,src,t,r,anchor,beast) {
     await t.update({"light.dim":Math.max(rule(p).dim,t.light.dim),"light.color":rule(p).color});
   }
 }
-async function bonus(src,t,total) {
+async function bonus(src,t,total,factor=1) {
   if (!globalThis.MidiQOL?.DamageOnlyWorkflow || !t.object) fail("Сглаз требует MIDI и открытую сцену цели.");
   const m=meta(hexOn(src,t));
   const r=rule(m,"bonus");
   const {count,faces}=dice({...m,id:"bonus",crit:true},src.actor);
   if (!Number.isInteger(total) || total<1 || total>count*faces) fail("Некорректный урон Сглаза.");
+  total=GMHub.lib("cardUI")?.amount(total,factor)??total;
+  if (!total) return;
   const RollClass=CONFIG.Dice?.DamageRoll??Roll;
   const roll=await new RollClass(String(total),{},{type:r.damage}).evaluate();
   new MidiQOL.DamageOnlyWorkflow(src.actor,src,roll.total,r.damage,[t.object],roll,
@@ -1025,7 +1032,7 @@ function delayButton(panel,p) {
     if (!who) return;
     const t=affected.find(t=>t.uuid===who);
     const roll=await new Roll("1d"+rule(p).delayDie).evaluate();
-    await ChatMessage.create({whisper:game.users.filter(u=>u.isGM).map(u=>u.id),rolls:[roll],
+    await ChatMessage.create({flags:{[scope]:{notice:true}},whisper:game.users.filter(u=>u.isGM).map(u=>u.id),rolls:[roll],
       content:"<b>Замедление · "+esc(t.name)+" · "+roll.total+"</b><br>"+(roll.total>=rule(p).delayAt?
         "Отложите подтверждение до следующего хода. Нужно снова потратить действие, иначе заклинание пропадает.":
         "Можно подтвердить заклинание сейчас.")});

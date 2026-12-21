@@ -339,6 +339,7 @@ async function gmCard({ caster, color = "#555", html, rolls = [], damage = false
     blind: false
   };
   if (damage) data.flags = { dnd5e: { roll: { type: "damage" } } };
+  data.flags={...data.flags,"gm-hub":{notice:true}};
   if (flags) data.flags = foundry.utils.mergeObject(data.flags ?? {}, flags);
   try { ChatMessage.applyRollMode(data, CONST.DICE_ROLL_MODES.PRIVATE); }
   catch (e) { warn("applyRollMode недоступен, whisper выставлен вручную:", e); }
@@ -716,7 +717,8 @@ function dmgButton(total, type) {
     </div>`;
 }
 
-async function applyDamageFromCard(msg) {
+async function applyDamageFromCard(msg,factor=1) {
+  if (!game.user.isGM || game.users.activeGM?.id!==game.user.id) return;
   const d = msg.flags?.world?.[SAVEQ];
   if (!d || d.applied || !d.damageTotal) return;
   if (resolving.has(`${msg.id}:dmg`)) return;
@@ -727,25 +729,20 @@ async function applyDamageFromCard(msg) {
     if (!actor) { warn("цель урона пропала:", d.tokenUuid); return; }
 
     const before = actor.system?.attributes?.hp?.value ?? null;
-    let ok = false;
-    try { await actor.applyDamage([{ value: d.damageTotal, type: d.type }]); ok = true; }
-    catch (e) {
-      warn("applyDamage с типом не прошёл, пробую числом:", e);
-      try { await actor.applyDamage(d.damageTotal); ok = true; }
-      catch (e2) { err("применение урона:", e2); }
-    }
-    if (!ok) return;
+    const value=GMHub.lib("cardUI")?.amount(d.damageTotal,factor)??d.damageTotal;
+    // Повтор числом обошёл бы защиты цели и мог бы задвоить частично выполненное применение.
+    if (value) await actor.applyDamage([{value,type:d.type}]);
 
     const hp = actor.system?.attributes?.hp ?? {};
     const line = `<div style="margin-top:6px;color:#b71c1c">
-        Урон применён: <b>${d.damageTotal}</b> ${dmgLabel(d.type)}` +
+        Урон применён: <b>${value}</b> ${dmgLabel(d.type)}` +
       (before !== null ? ` · ПЗ ${before} → <b>${hp.value ?? "?"}</b>/${hp.max ?? "?"}` : "") + `</div>`;
 
     await safe("отметка урона", msg.update({
       content: String(msg.content).replace(/<div style="margin-top:6px">\s*<button[\s\S]*?<\/button>\s*<\/div>/, line),
       [`flags.world.${SAVEQ}.applied`]: true
     }));
-    log(`урон применён: ${tokDoc.name} −${d.damageTotal} ${d.type}`);
+    log(`урон применён: ${tokDoc.name} −${value} ${d.type}`);
   } catch (e) {
     err("кнопка урона упала:", e);
   } finally {
@@ -891,6 +888,9 @@ function registerHooks() {
       const root = html?.[0] ?? html;
       if (!root?.querySelectorAll) return;
 
+      const view=GMHub.lib("cardUI");
+      view?.skin(root.querySelector(".message-content")??root);
+      if (!game.user.isGM || game.users.activeGM?.id!==game.user.id) return;
       if (!d.done && d.waiting) {
         for (const btn of root.querySelectorAll("button.area-save-btn")) btn.disabled=true;
         const info=document.createElement("div");
@@ -908,10 +908,16 @@ function registerHooks() {
       }
 
       if (!d.applied) for (const btn of root.querySelectorAll("button.area-dmg-btn")) {
+        if (view && d.damageTotal) {
+          const slot=document.createElement("div");
+          btn.parentElement.before(slot);
+          view.controls(root,slot,0,[{type:d.type,value:d.damageTotal,dice:view.details(msg.rolls?.[1])||d.damage}]);
+          btn.textContent="Подтвердить урон";
+        }
         btn.addEventListener("click", async (ev) => {
           ev.preventDefault();
           ev.currentTarget.disabled = true;
-          await applyDamageFromCard(msg);
+          await applyDamageFromCard(msg,view?.pick(root,0,d.type));
         });
       }
     } catch (e) { warn("кнопки спасброска:", e); }

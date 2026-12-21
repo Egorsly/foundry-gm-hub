@@ -64,6 +64,7 @@ Hooks.on("renderChatMessageHTML", (message, html) => {
       return;
     }
 
+    GMHub.lib?.("cardUI")?.legacy(root,card,card.applied || message.getFlag(SCOPE,"startedApply"));
     const btn = root.querySelector("[data-gmhub-apply]");
     const inputs = root.querySelectorAll("[data-gmhub-target], [data-gmhub-choice]");
 
@@ -232,6 +233,7 @@ async function apply(messageId, root = null) {
       ? new Set(boxes.filter(b => b.checked).map(b => b.dataset.gmhubTarget))
       : new Set(card.targets.filter(t => t.checked).map(t => t.key));
 
+    const view=GMHub.lib?.("cardUI"),factor=view?.snapshot(root)??(()=>1);
     const picks = {};
     for (const ch of card.choices ?? []) {
       const el = root?.querySelector(`[data-gmhub-choice="${ch.group}"]:checked`);
@@ -278,7 +280,7 @@ async function apply(messageId, root = null) {
       if (allMissed) report.push("Все лучи прошли мимо");
     }
     const step=stepJournal(msg);
-    for (const t of card.targets ?? []) {
+    for (const [i,t] of (card.targets ?? []).entries()) {
       if (!checked.has(t.key)) continue;
       const a = await resolveActor(t.tokenUuid ?? t.actorUuid);
       if (!a) { report.push(`${t.name}: актор не найден`); continue; }
@@ -287,7 +289,7 @@ async function apply(messageId, root = null) {
       if (parts.length) {
         const hpBefore = a.system?.attributes?.hp?.value ?? null;
         const damage = parts.map(d => ({
-          value: Number(d.value), type: d.type, properties: new Set(d.properties ?? [])
+          value: view?.amount(d.value,factor(i,d.type))??Number(d.value), type: d.type, properties: new Set(d.properties ?? [])
         }));
         // Сопротивление и округление отдельно для каждого попадания.
         if (t.blast) {
@@ -295,15 +297,15 @@ async function apply(messageId, root = null) {
             try {
               if (part.value>0) await step(t.name+" · урон "+part.value,()=>a.applyDamage([part]));
               const hex=parts[index].hex;
-              if (hex) {
+              if (hex && factor(i,"necrotic")) {
                 const token=await foundry.utils.fromUuid(t.tokenUuid);
-                await step(t.name+" · Сглаз",()=>spells.bonus(srcTokenDoc,token,hex));
+                await step(t.name+" · Сглаз",()=>spells.bonus(srcTokenDoc,token,hex,factor(i,"necrotic")));
                 report.push(t.name+" · Сглаз передан MIDI, сверьте применение");
               }
             }
             catch (err) { WARN("урон луча", err); report.push(`${t.name}: проверьте урон луча (${part.value}) вручную`); }
           }
-        } else await step(t.name+" · урон",()=>a.applyDamage(damage));
+        } else if (damage.some(d=>d.value)) await step(t.name+" · урон",()=>a.applyDamage(damage.filter(d=>d.value)));
         const hpAfter = a.system?.attributes?.hp?.value ?? null;
         const lost = (hpBefore !== null && hpAfter !== null) ? hpBefore - hpAfter : null;
         report.push(`${t.name}: −${lost ?? parts.reduce((s, d) => s + Number(d.value), 0)} ПЗ`);
@@ -357,6 +359,8 @@ async function apply(messageId, root = null) {
       }
     }
 
+    const adjustments=factor.note?.(card.targets,card.targets.map(t=>checked.has(t.key)));
+    if (adjustments) report.push("Множители"+adjustments);
     // ── отметка в сообщении ──
     card.review = Object.values(msg.getFlag(SCOPE,"progress")??{}).some(p=>p.state!=="done") || report.some(v=>/вручную|не найден/.test(v));
     card.applied = true;
