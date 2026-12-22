@@ -1,5 +1,5 @@
 // Шёпот игроку содержит только его собственный спас. Изменять итог может активный ГМ.
-export function createSaveRequests({scope,gm,esc,resolve,warn,complete}) {
+export function createSaveRequests({scope,gm,esc,resolve,warn,complete,publish}) {
   const labels={normal:"Обычно",adv:"С преимуществом",dis:"С помехой"};
   const abilityNames={str:"Сила",dex:"Ловкость",con:"Телосложение",int:"Интеллект",wis:"Мудрость",cha:"Харизма"};
   const request=m=>m?.getFlag(scope,"saveRequest");
@@ -54,7 +54,10 @@ export function createSaveRequests({scope,gm,esc,resolve,warn,complete}) {
       const die=answer?.rolls[0]??(asGM?await roll(token.actor,q.ability,q.dc,q.mode):null);
       if (!die || !gm() || closed(msg) || parent.getFlag(scope,"spellState")) return;
       const ok=await complete(parent,q,die,answer?.author?.name??game.user.name);
-      if (ok) await msg.setFlag(scope,"saveClosed","Результат · "+die.total);
+      if (ok) {
+        await msg.setFlag(scope,"saveClosed","Результат · "+die.total);
+        if (!answer && asGM) await publish?.("Спасбросок за игрока",[{token,die,ability:q.ability,dc:q.dc}]);
+      }
     }).catch(warn).finally(()=>{if (queue.get(q.parent)===task) queue.delete(q.parent);});
     queue.set(q.parent,task);
     return task;

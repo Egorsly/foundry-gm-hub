@@ -1,8 +1,8 @@
-import { installSlowVisuals } from "./slow-visuals.js?v=3.2.3";
-import { createSaveRequests } from "./save-requests.js?v=3.2.3";
-// GM Hub 3.2.3 · PHB 2014 · запрос игрока → расчёт ГМа → отдельное подтверждение.
+import { installSlowVisuals } from "./slow-visuals.js?v=3.2.4";
+import { createSaveRequests } from "./save-requests.js?v=3.2.4";
+// GM Hub 3.2.4 · PHB 2014 · запрос игрока → расчёт ГМа → отдельное подтверждение.
 import GMHub from "../core.js";
-import { animate, loopName } from "./spell-fx.js?v=3.2.3";
+import { animate, loopName } from "./spell-fx.js?v=3.2.4";
 
 const scope = "gm-hub", key = "spellCard";
 const kit = () => GMHub.lib("kit"), durations = () => GMHub.lib("durations");
@@ -557,7 +557,8 @@ function immune(p,a) {
 function concentrationIds(a) {
   return a.effects.filter(e=>e.statuses.has("concentrating") || meta(e)?.anchor).map(e=>e.id).sort().join("/");
 }
-const saves=createSaveRequests({scope,gm,esc,resolve,warn,complete:completeSave});
+const saves=createSaveRequests({scope,gm,esc,resolve,warn,complete:completeSave,
+  publish:(title,entries)=>GMHub.lib("cardUI")?.publishRolls?.(title,entries)});
 function outcome(p,rolled,total,skip=false,autoFail=false,deaf=false,mode=null,by=null) {
   const pass=deaf || (total!==null && total>=p.dc);
   const value=rolled!==null?Math.max(0,Math.floor(rolled/(pass?(rule(p).saveDivisor??1):1))):null;
@@ -578,7 +579,7 @@ async function completeSave(msg,q,die,by) {
   await msg.update({["flags."+scope+"."+key+".results"]:p.results});
   return true;
 }
-async function calculate(p,modes=[]) {
+async function calculate(p,modes=[],publicRolls=[]) {
   const {src,targets,effect}=await context(p);
   const save=p.save??rule(p).save;
   if (save!==rule(p).save) fail("Ошибка характеристики спаса.");
@@ -617,6 +618,7 @@ async function calculate(p,modes=[]) {
       const die=await saves.roll(a,save,p.dc,mode);
       if (!die) return false;
       total=die.total;
+      publicRolls.push({token:t,die,ability:save,dc:p.dc,protectArea:!!p.cubeCenter});
     }
     p.results.push(outcome(p,rolled,total,skip,autoFail,deaf,mode));
   }
@@ -711,12 +713,14 @@ Hooks.on("renderChatMessageHTML",function renderSpellCard(msg,html){
       for (const t of copy.targets) t.name=(await resolve(t.uuid))?.name;
       if (!["pulse","bonus","transfer"].includes(copy.id)) copy.anchor=null;
       if (copy.roll!=null) copy.damageDice=view?.details(msg.rolls?.[0]);
-      if (!await calculate(copy,modes.map(s=>s.value)) || !gm() || status(msg)) return;
+      const publicRolls=[];
+      if (!await calculate(copy,modes.map(s=>s.value),publicRolls) || !gm() || status(msg)) return;
       await msg.setFlag(scope,"spellState","Подготовка результата · повтор заблокирован");
       if (!gm()) fail("Активный ГМ сменился.");
       const result=await send(copy);
       if (!result) fail("Карточка результата не создана. Повторите макрос.");
       await msg.setFlag(scope,"spellState","Результаты в отдельной карточке");
+      await view?.publishRolls?.(rule(copy).name,publicRolls,source);
       for (const r of copy.results) if (r.waiting) {
         const {rolled,...q}=r.waiting;
         await saves.ask(result,q,rule(copy).name,copy.targets[q.index].name);

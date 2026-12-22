@@ -612,10 +612,10 @@ async function fireEvent(tpl, def, ev, t, kind) {
 
   let html = `<b>${label}</b> — <b>${t.name}</b> ${when}.`;
   const rolls = [];
-  let dmgRoll = null;
+  let dmgRoll = null, saveRoll = null;
 
   if (ev.save) {
-    const saveRoll = await rollSave(t.actor, ev.save, st.dc);
+    saveRoll = await rollSave(t.actor, ev.save, st.dc);
     const ok = saveRoll.total >= st.dc;
     html += `<div class="gh-target ${ok?"gh-good":"gh-bad"}">Спасбросок ${abilLabel(ev.save)} <b>${saveRoll.total}</b> ` +
             `<span style="opacity:.6">(${saveRoll.formula})</span> vs DC ${st.dc} — ` +
@@ -648,6 +648,7 @@ async function fireEvent(tpl, def, ev, t, kind) {
   }
 
   await gmCard({ caster, color, html, rolls, damage: !!dmgRoll, flags });
+  if (saveRoll) await GMHub.lib("cardUI")?.publishRolls?.(label,[{token:t.document,die:saveRoll,ability:ev.save,dc:st.dc}]);
   return true;
 }
 
@@ -826,6 +827,7 @@ async function resolveSaveCard(msg, mode, answered=null) {
       [`flags.world.${SAVEQ}.damageTotal`]: dmgRoll?.total ?? 0
     });
 
+    if (!answered) await GMHub.lib("cardUI")?.publishRolls?.(d.label,[{token:tokDoc,die:saveRoll,ability:d.save,dc:d.dc}]);
     log(`спасбросок ${tokDoc.name}: ${saveRoll.total} (${MODE_LABEL[mode]}) vs ${d.dc} → ${ok ? "успех" : "провал"}${dmgRoll ? `, урон ${dmgRoll.total}` : ""}`);
     return true;
   } catch (e) {

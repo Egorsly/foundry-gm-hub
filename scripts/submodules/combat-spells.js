@@ -183,10 +183,19 @@ async function calculate(msg,p,modes) {
   if (!r.attack && r.damage && (!r.teleport || p.moves===null)) {
     if (msg.rolls[0]?.total!==p.value || !integer(p.value,0,1000)) fail("Проверьте бросок урона.");
   }
+  const publicRolls=[];
   p.results=[];
   if (!r.attack && r.damage) p.damageDice=GMHub.lib("cardUI")?.details(msg.rolls[0]);
   for (const [i,t] of targets.entries()) {
-    if (r.attack) {p.results.push(attackResult(src,t,p,msg.rolls));continue;}
+    if (r.attack) {
+      const result=attackResult(src,t,p,msg.rolls);
+      p.results.push(result);
+      if (msg.author?.isGM) {
+        const shots=p.shots.filter(s=>s.target===t.uuid);
+        result.hits.forEach(({hit,crit},j)=>publicRolls.push({token:t,die:msg.rolls[shots[j].attack],hit,crit,info:shots[j].info,index:shots[j].attack}));
+      }
+      continue;
+    }
     if (r.teleport && p.moves) {p.results.push({text:"Перенос",amount:0});continue;}
     if (r.minInt && t.actor.system.abilities.int.value<r.minInt) {
       p.results.push({text:"Иммунитет",pass:true,amount:0});continue;
@@ -206,6 +215,7 @@ async function calculate(msg,p,modes) {
       }
       const die=await cards().saves.roll(t.actor,r.save,p.dc,mode);
       if (!die) return;
+      publicRolls.push({token:t,die,ability:r.save,dc:p.dc});
       p.results.push(outcome(p,die.total,cards().saves.labels[mode]));continue;
     }
     p.results.push(outcome(p,null));
@@ -214,6 +224,8 @@ async function calculate(msg,p,modes) {
   await msg.setFlag(scope,"spellState","Результаты в отдельной карточке");
   if (p.notify) p.requestId=msg.id;
   const result=await send(p);
+  if (r.attack) publicRolls.sort((a,b)=>a.index-b.index);
+  if (result && publicRolls.length) await GMHub.lib("cardUI")?.publishRolls?.(r.name,publicRolls,src);
   for (const v of p.results) if (v.waiting) await cards().saves.ask(result,v.waiting,r.name,p.targets[v.waiting.index].name);
 }
 // Для атак броски уже в сообщении заклинателя. ГМ автоматически сверяет их с КД.

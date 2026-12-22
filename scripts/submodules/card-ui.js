@@ -73,6 +73,46 @@ function breakdown(roll,{abl,mod,prof,bonus="",penalty="",nat}) {
   parts.push((roll.formula??"d20")+" = "+roll.total);
   return {total:roll.total,parts};
 }
+// Публикуем только итог уже брошенных костей. У служебной карточки остаются
+// её адресаты, ссылки на документы и кнопки применения.
+async function publishRolls(title,entries,source=null) {
+  if (!game.user.isGM || game.users.activeGM?.id!==game.user.id || !entries.length) return;
+  try {
+    const esc=value=>foundry.utils.escapeHTML(String(value));
+    const hidden=t=>t?.hidden || t?.actor?.statuses?.has("invisible");
+    const names={str:"Сила",dex:"Ловкость",con:"Телосложение",int:"Интеллект",wis:"Мудрость",cha:"Харизма"};
+    const rows=[];
+    for (const {token,die,ability,dc,hit,crit,info,protectArea} of entries) {
+      if (!Number.isFinite(die?.total)) continue;
+      if (protectArea && hidden(token)) continue;
+      const name=hidden(token)?"Скрытая цель":token?.name??"Цель";
+      const save=!!ability, success=save?die.total>=dc:hit;
+      if (typeof success!=="boolean") continue;
+      const label=save?"Спасбросок · "+(names[ability]??ability):"Атака "+(rows.length+1);
+      const mark=save?(success?"Успех":"Провал"):(crit?"Крит":hit?"Попадание":"Промах");
+      const d20=die.dice?.find(d=>d.faces===20);
+      const values=d20?.results??[];
+      const natural=values.find(r=>r.active!==false && !r.discarded)?.result??d20?.total;
+      const discarded=values.filter(r=>r.active===false || r.discarded).map(r=>r.result);
+      const delta=die.total-natural;
+      const detail=Number.isFinite(natural)?"d20 · "+natural+(discarded.length?" · отброшено "+discarded.join(", "):"")+
+        " · модификаторы "+(delta>=0?"+":"")+delta:"";
+      const parts=!save && !hidden(source) && !hidden(token) && info?.total===die.total && Array.isArray(info.parts)
+        ?info.parts:[detail].filter(Boolean);
+      rows.push('<div class="gh-part">'+esc(name)+(save?" · СЛ "+esc(dc):"")+'</div>'+
+        '<details class="gh-detail gh-roll"><summary class="'+outcomeClass(success)+'"><span>'+
+        esc(label+" · "+mark)+'</span><strong>'+esc(die.total)+'</strong></summary>'+
+        parts.map(part=>'<div class="gh-part">'+esc(part)+'</div>').join("")+'</details>');
+    }
+    if (!rows.length) return;
+    const heading=hidden(source)?"Броски ГМа":(source?.name?source.name+" · ":"")+title;
+    await ChatMessage.create({whisper:[],blind:false,speaker:{alias:game.user.name},
+      content:"<h3>"+esc(heading)+"</h3>"+rows.join(""),flags:{[scope]:{notice:true}}});
+  } catch (error) {
+    console.warn("gm-hub | публикация бросков",error);
+    ui.notifications.warn("Не удалось показать бросок всем. Результат сохранён у ГМа.");
+  }
+}
 function outcomeClass(success) {
   return success===true?"gh-good":success===false?"gh-bad":"";
 }
@@ -307,4 +347,4 @@ Hooks.on("renderChatMessageHTML",(msg,html)=>{
     box.append(btn);
   }
 });
-GMHub.register({name:"cardUI",local:{attack,breakdown,reportAttack,attackRow,volley,hitRows,details,result,target,legacy,pick,amount,snapshot,skin,controls}});
+GMHub.register({name:"cardUI",local:{publishRolls,attack,breakdown,reportAttack,attackRow,volley,hitRows,details,result,target,legacy,pick,amount,snapshot,skin,controls}});
