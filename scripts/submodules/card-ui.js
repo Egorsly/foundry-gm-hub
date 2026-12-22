@@ -73,9 +73,12 @@ function breakdown(roll,{abl,mod,prof,bonus="",penalty="",nat}) {
   parts.push((roll.formula??"d20")+" = "+roll.total);
   return {total:roll.total,parts};
 }
-function attackRow(parent,info,label) {
+function outcomeClass(success) {
+  return success===true?"gh-good":success===false?"gh-bad":"";
+}
+function attackRow(parent,info,label,hit) {
   if (!Number.isFinite(info?.total) || !Array.isArray(info.parts)) return;
-  const detail=node("details","gh-detail gh-roll"),summary=node("summary","");
+  const detail=node("details","gh-detail gh-roll"),summary=node("summary",outcomeClass(hit));
   summary.append(node("span","",label),node("strong","",info.total));
   detail.append(summary);
   for (const line of info.parts) detail.append(node("div","gh-part",line));
@@ -98,7 +101,8 @@ function target(row,t,result,save) {
     (hits.length>1?" "+landed+"/"+hits.length:""):"Промах":
     /иммунитет/i.test(result.text)?"Иммунитет":save?result.pass?"Успех":"Провал":"";
   if (mark) {
-    row.classList.add(result.waiting?"gh-wait":(hits?!result.pass:result.pass)?"gh-good":"gh-bad");
+    const tone=result.waiting?"gh-wait":mark==="Иммунитет"?"":outcomeClass(hits?landed>0:result.pass);
+    if (tone) row.classList.add(tone);
     row.append(node("strong","gh-mark",mark));
   }
 }
@@ -124,8 +128,9 @@ function controls(root,parent,i,parts,locked=false,shots=null) {
   const rows=shots?.map((s,j)=>{
     const row=node("div","gh-shot");
     const label="Атака "+(j+1)+" · "+(s.name??(s.crit?"крит":s.hit?"попадание":"промах"));
-    if (s.info) attackRow(row,s.info,label);
-    else row.append(node("div","gh-part",s.text??label));
+    const hit=s.pending?undefined:s.hit;
+    if (s.info) attackRow(row,s.info,label,hit);
+    else row.append(node("div","gh-part "+outcomeClass(hit),s.text??label));
     if (s.hit===false) row.append(node("div","gh-part","Урон · 0"));
     block.append(row);
     return row;
@@ -270,7 +275,9 @@ Hooks.on("renderChatMessageHTML",(msg,html)=>{
     const total=msg.rolls?.[0]?.total;
     if (q && Number.isFinite(total)) {
       const pass=total>=q.dc;
-      box.append(node("strong","gh-target "+(pass?"gh-good":"gh-bad"),pass?"✓ Успех":"× Провал"));
+      const row=node("div","gh-target "+outcomeClass(pass));
+      row.append(...box.childNodes,node("strong","gh-mark",pass?"✓ Успех":"× Провал"));
+      box.append(row);
     }
   }
   if (f.card?.targets && (game.user.isGM || f.card.showAttacks)) {
@@ -280,7 +287,7 @@ Hooks.on("renderChatMessageHTML",(msg,html)=>{
       const h=beams[i];
       if (!h?.attack) return;
       el.replaceChildren();
-      attackRow(el,h.attack,"Атака "+(i+1)+" · "+(h.crit?"крит":h.hit?"попадание":"промах"));
+      attackRow(el,h.attack,"Атака "+(i+1)+" · "+(h.crit?"крит":h.hit?"попадание":"промах"),h.hit);
     });
   }
   if (!f.attackPrompt || msg.author?.id!==game.user.id) return;

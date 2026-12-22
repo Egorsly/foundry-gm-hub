@@ -17,8 +17,8 @@
   padding:6px;margin:6px 0 3px;border-radius:2px;color:#eaebef;line-height:1.45}
 .gh-card .gh-target .gh-icon {border-radius:50%;width:21px;height:21px}
 .gh-card .gh-target input {vertical-align:middle;margin-right:4px;accent-color:#83bd85}
-.gh-card .gh-good {background:#1b3824;border-color:#7bb886}
-.gh-card .gh-bad {background:#41252b;border-color:#c17c75}
+.gh-card .gh-good {background:#1b482d;border-color:#7bb886;color:#e3f9e9}
+.gh-card .gh-bad {background:#59262d;border-color:#dc8585;color:#ffebed}
 .gh-card .gh-wait {background:#403725;border-color:#c8ab67}
 .gh-card .gh-mark,.gh-card .gh-ac {float:right;margin-left:4px;font-size:11px;padding:1px 5px;background:#0003;border-radius:3px}
 .gh-card .gh-damage {margin:4px 0 9px;border-bottom:1px dashed #464958;padding-bottom:5px}
@@ -42,7 +42,10 @@
 .gh-card .gh-roll summary::before {content:"▸";color:var(--gh-gold)}
 .gh-card .gh-roll[open] summary::before {content:"▾"}
 .gh-card .gh-roll summary strong {margin-left:auto;flex-shrink:0}
-.gh-card .gh-roll summary:hover {background:#353946}
+.gh-card .gh-roll summary:is(.gh-good,.gh-bad) {border-left:3px solid;padding-left:5px}
+.gh-card .gh-roll summary.gh-good {border-color:#7bb886}
+.gh-card .gh-roll summary.gh-bad {border-color:#dc8585}
+.gh-card .gh-roll summary:hover {filter:brightness(1.17)}
 .gh-card .gh-roll .gh-part:last-child {color:#ebd5a5}
 
 .gh-card .gh-shot {clear:both;margin:7px 0;padding:1px 5px 5px;border-left:2px solid #625841;background:#ffffff03}

@@ -617,9 +617,10 @@ async function fireEvent(tpl, def, ev, t, kind) {
   if (ev.save) {
     const saveRoll = await rollSave(t.actor, ev.save, st.dc);
     const ok = saveRoll.total >= st.dc;
-    html += `<br>Спасбросок ${abilLabel(ev.save)} <b>${saveRoll.total}</b> ` +
+    html += `<div class="gh-target ${ok?"gh-good":"gh-bad"}">Спасбросок ${abilLabel(ev.save)} <b>${saveRoll.total}</b> ` +
             `<span style="opacity:.6">(${saveRoll.formula})</span> vs DC ${st.dc} — ` +
             (ok ? `<b style="color:#2e7d32">успех</b>` : `<b style="color:#b71c1c">провал</b>`);
+    html += "</div>";
     if (ev.damage) {
       const half = (ev.onSave ?? "none") === "half";
       if (!ok)        dmgRoll = await rollDamage(ev.damage, ev.type);
@@ -806,7 +807,7 @@ async function resolveSaveCard(msg, mode, answered=null) {
            <span style="opacity:.75;font-size:.9em">${d.label}</span>
          </div>
        </div>
-       <div style="margin-top:4px">Спасбросок ${abilLabel(d.save)} <b>${saveRoll.total}</b>
+       <div class="gh-target ${ok?"gh-good":"gh-bad"}">Спасбросок ${abilLabel(d.save)} <b>${saveRoll.total}</b>
          <span style="opacity:.6">(${saveRoll.formula}, ${MODE_LABEL[mode] ?? mode})</span> vs DC ${d.dc} —
          ${ok ? '<b style="color:#2e7d32">успех</b>' : '<b style="color:#b71c1c">провал</b>'}` +
       (d.damage
