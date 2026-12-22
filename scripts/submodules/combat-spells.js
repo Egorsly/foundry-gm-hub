@@ -109,7 +109,7 @@ function destinations(src,targets,p) {
 }
 async function send(p,rolls=[]) {
   const r=validateRule(p);
-  const lines=[p.tag,r.name,p.source,r.hint,...(p.lines??[]),...(!p.results?p.targets.map(t=>t.name):[])];
+  const lines=[p.tag,r.name,p.source,r.hint,...(r.attack && p.shots?.every(s=>s.info)?[]:p.lines??[]),...(!p.results?p.targets.map(t=>t.name):[])];
   const content='<section style="border-left:4px solid '+r.color+';padding:6px">'+lines.filter(Boolean)
     .map((l,i)=>i===1?"<h3>"+esc(l)+"</h3>":"<div>"+esc(l)+"</div>").join("")+'</section>';
   return ChatMessage.create({whisper:game.users.filter(u=>u.isGM).map(u=>u.id),content,rolls,flags:{[scope]:{[key]:p}}});
@@ -167,7 +167,7 @@ function attackResult(src,t,p,rolls) {
     const value=hit?rolls[shot.damage]?.total:0;
     if (!integer(value,0,1000)) fail("Нет урона атаки.");
     const bonus=hit && shot.hex!=null && cards().hexOn(src,t)?rolls[shot.hex]?.total:0;
-    hits.push({hit,crit,value,bonus,dice:GMHub.lib("cardUI")?.details(rolls[shot.damage]),
+    hits.push({hit,crit,value,bonus,ac,attack:shot.info?{...shot.info,total:attack.total}:null,dice:GMHub.lib("cardUI")?.details(rolls[shot.damage]),
       hexDice:GMHub.lib("cardUI")?.details(rolls[shot.hex]),text:attack.total+" против КД "+ac+" · "+(crit?"крит":hit?"попадание":"промах")+
       (hit?" · "+value+" "+r.damage+(bonus?" + "+bonus+" некротического":""):"")});
   }
@@ -232,9 +232,21 @@ Hooks.on("renderChatMessageHTML",function renderCombat(msg,html){
   if (root.querySelector(".combat-spells")) return;
   const panel=document.createElement("section");panel.className="combat-spells";root.append(panel);
   const line=text=>{const el=document.createElement("div");el.textContent=text;panel.append(el);return el;};
+  const attackView=GMHub.lib("cardUI");
+  if (r.attack && !p.results) p.shots?.forEach((s,i)=>{
+    const name=p.targets.find(t=>t.uuid===s.target)?.name??"";
+    attackView?.attackRow(panel,s.info,"Атака "+(i+1)+" · "+name);
+  });
+  function resultRow(t,v) {
+    if (!v?.hits?.length || !v.hits.every(h=>h.attack)) return line(t.name+(v?" · "+v.text:""));
+    const el=line(t.name+" · КД "+v.hits[0].ac);
+    v.hits.forEach((h,i)=>attackView?.attackRow(panel,h.attack,"Атака "+(i+1)+" · "+
+      (h.crit?"крит":h.hit?"попадание":"промах")));
+    return el;
+  }
   if (state(msg)) {
     if (p.results && msg.author?.isGM) for (const [i,v] of p.results.entries()) {
-      const row=line(p.targets[i].name+" · "+v.text);
+      const row=resultRow(p.targets[i],v);
       GMHub.lib("cardUI")?.target(row,p.targets[i],v,r.save);
     }
     line(state(msg));
@@ -267,7 +279,7 @@ Hooks.on("renderChatMessageHTML",function renderCombat(msg,html){
   }
   if (p.targets.length) line("Цели").className="gh-title";
   for (const [i,t] of p.targets.entries()) {
-    const v=p.results?.[i], el=line(t.name+(v?" · "+v.text:""));
+    const v=p.results?.[i], el=resultRow(t,v);
     view?.result(root,panel,el,t,i,r,v,p);
     if (!p.results && r.save) {
       const select=document.createElement("select");

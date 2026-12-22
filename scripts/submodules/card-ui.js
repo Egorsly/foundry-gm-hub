@@ -50,6 +50,41 @@ function details(roll) {
   const dice=roll?.dice?.flatMap(d=>d.results?.filter(r=>r.active!==false).map(r=>r.result)??[])??[];
   return [roll?.formula,dice.length?"["+dice.join(", ")+"]":""].filter(Boolean).join(" ");
 }
+// Снимок уже вычисленного Roll. Не пересчитываем формулу и не читаем лист при рендере.
+function breakdown(roll,{abl,mod,prof,bonus="",penalty="",nat}) {
+  const abilities={str:"Сила",dex:"Ловкость",con:"Телосложение",int:"Интеллект",wis:"Мудрость",cha:"Харизма"};
+  const [die,...other]=roll.dice??[];
+  const kept=r=>r.active!==false && !r.discarded;
+  const signed=n=>n<0?"−"+Math.abs(n):"+"+n;
+  const parts=[];
+  const results=die?.results??[];
+  const natural=nat??results.find(kept)?.result??die?.total;
+  const rejected=results.filter(r=>!kept(r)).map(r=>r.result);
+  parts.push("d20 · "+natural+(rejected.length?" · отброшено "+rejected.join(", "):""));
+  parts.push((abilities[abl]??abl)+" "+signed(mod),"Бонус владения "+signed(prof));
+  const penalties=penalty.match(/1d\d+/gi)??[];
+  const split=Math.max(0,other.length-penalties.length);
+  const penaltyDice=other.slice(split);
+  const extra=roll.total-natural-mod-prof+penaltyDice.reduce((n,d)=>n+d.total,0);
+  const values=other.slice(0,split).flatMap(d=>d.results?.filter(kept).map(r=>r.result)??[d.total]);
+  if (bonus || extra) parts.push("Бонус атаки "+signed(extra)+(bonus?" · "+bonus:"")+
+    (values.length?" ["+values.join(", ")+"]":""));
+  penaltyDice.forEach((d,i)=>parts.push("Штраф "+penalties[i]+" · −"+d.total));
+  parts.push((roll.formula??"d20")+" = "+roll.total);
+  return {total:roll.total,parts};
+}
+function attackRow(parent,info,label) {
+  if (!Number.isFinite(info?.total) || !Array.isArray(info.parts)) return;
+  const detail=node("details","gh-detail gh-roll"),summary=node("summary","");
+  summary.append(node("span","",label),node("strong","",info.total));
+  detail.append(summary);
+  for (const line of info.parts) detail.append(node("div","gh-part",line));
+  parent.append(detail);
+}
+async function reportAttack(prompt,attacks) {
+  try {await prompt.setFlag(scope,"attackResults",attacks);}
+  catch (err) {console.warn("gm-hub/attack | карточка заклинателя",err);}
+}
 function target(row,t,result,save) {
   row.classList.add("gh-target");
   const token=getDoc(t.uuid??t.tokenUuid);
@@ -159,7 +194,7 @@ function attack(title,lines) {
     const entry={user,finish:async(ok,label)=>{
       if (!pending.delete(id)) return;
       clearTimeout(entry.timer);
-      resolve(ok);
+      resolve(ok?entry.msg:false);
       try {await entry.msg?.setFlag(scope,"attackStatus",label);} catch(e){console.warn("gm-hub/attack",e);}
     }};
     pending.set(id,entry);
@@ -192,7 +227,20 @@ Hooks.on("renderChatMessageHTML",(msg,html)=>{
       box.append(node("strong","gh-target "+(pass?"gh-good":"gh-bad"),pass?"✓ Успех":"× Провал"));
     }
   }
+  if (f.card?.targets && (game.user.isGM || f.card.showAttacks)) {
+    const beams=f.card.targets.flatMap(t=>t.blast?.hits??[]);
+    box.querySelectorAll(".gh-blast-roll").forEach((el,i)=>{
+      const h=beams[i];
+      if (!h?.attack) return;
+      el.replaceChildren();
+      attackRow(el,h.attack,"Атака "+(i+1)+" · "+(h.crit?"крит":h.hit?"попадание":"промах"));
+    });
+  }
   if (!f.attackPrompt || msg.author?.id!==game.user.id) return;
+  if (Array.isArray(f.attackResults)) {
+    f.attackResults.forEach(({name,info},i)=>attackRow(box,info,"Атака "+(i+1)+" · "+name));
+    return;
+  }
   const entry=pending.get(f.attackPrompt);
   if (f.attackStatus || !entry) {box.append(node("div","gh-total",f.attackStatus??"Запустите предмет заново"));return;}
   for (const ok of [true,false]) {
@@ -205,4 +253,4 @@ Hooks.on("renderChatMessageHTML",(msg,html)=>{
     box.append(btn);
   }
 });
-GMHub.register({name:"cardUI",local:{attack,details,result,target,legacy,pick,amount,snapshot,skin,controls}});
+GMHub.register({name:"cardUI",local:{attack,breakdown,reportAttack,attackRow,details,result,target,legacy,pick,amount,snapshot,skin,controls}});

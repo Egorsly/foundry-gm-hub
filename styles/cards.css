@@ -37,3 +37,10 @@
 .gh-card b[style*="color:#b71c1c"] {color:#ffa2a2!important}
 .gh-card b[style*="color:#2e7d32"] {color:#9fe2ab!important}
 .gh-card .gh-target + br {display:none}
+
+.gh-card .gh-roll summary {display:flex;align-items:center;gap:6px;list-style:none}
+.gh-card .gh-roll summary::before {content:"▸";color:var(--gh-gold)}
+.gh-card .gh-roll[open] summary::before {content:"▾"}
+.gh-card .gh-roll summary strong {margin-left:auto;flex-shrink:0}
+.gh-card .gh-roll summary:hover {background:#353946}
+.gh-card .gh-roll .gh-part:last-child {color:#ebd5a5}
