@@ -44,3 +44,8 @@
 .gh-card .gh-roll summary strong {margin-left:auto;flex-shrink:0}
 .gh-card .gh-roll summary:hover {background:#353946}
 .gh-card .gh-roll .gh-part:last-child {color:#ebd5a5}
+
+.gh-card .gh-shot {clear:both;margin:7px 0;padding:1px 5px 5px;border-left:2px solid #625841;background:#ffffff03}
+.gh-card .gh-shot .gh-roll {margin:0 0 4px;background:#30333c}
+.gh-card .gh-shot .gh-detail:not(.gh-roll) {margin-left:7px}
+.gh-card .gh-shot .gh-bar {margin-left:7px}

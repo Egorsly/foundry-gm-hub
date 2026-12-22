@@ -102,29 +102,45 @@ function target(row,t,result,save) {
     row.append(node("strong","gh-mark",mark));
   }
 }
-function controls(root,parent,i,parts,locked=false) {
+function volley(root,parent,i,shots,locked=false) {
+  const parts=shots.flatMap((s,shot)=>(s.parts??[]).map(part=>({...part,shot})));
+  controls(root,parent,i,parts,locked,shots);
+}
+function controls(root,parent,i,parts,locked=false,shots=null) {
   const groups=new Map();
   for (const part of parts) {
     if (!part.type || !(part.value>0) || !Number.isFinite(Number(part.value))) continue;
-    if (!groups.has(part.type)) groups.set(part.type,[]);
-    groups.get(part.type).push(part);
+    const key=shots?part.shot+"/"+part.type:part.type;
+    if (!groups.has(key)) groups.set(key,[]);
+    groups.get(key).push(part);
   }
-  if (!groups.size) return;
+  if (!groups.size && !shots) return;
   if (!picks.has(root)) picks.set(root,new Map());
-  const choices=new Map();
-  picks.get(root).set(i,choices);
+  const choices=new Map(),refreshers=new Map();
+  if (!locked) picks.get(root).set(i,choices);
   const block=node("div","gh-damage");
-  block.append(node("div","gh-title","Урон"));
+  if (!shots) block.append(node("div","gh-title","Урон"));
   parent.append(block);
+  const rows=shots?.map((s,j)=>{
+    const row=node("div","gh-shot");
+    const label="Атака "+(j+1)+" · "+(s.name??(s.crit?"крит":s.hit?"попадание":"промах"));
+    if (s.info) attackRow(row,s.info,label);
+    else row.append(node("div","gh-part",s.text??label));
+    if (s.hit===false) row.append(node("div","gh-part","Урон · 0"));
+    block.append(row);
+    return row;
+  });
   const total=node("div","gh-total");
   const update=()=>{
     const sum=parts.reduce((s,p)=>s+(p.value>0?amount(p.value,choices.get(p.type)):0),0);
     total.textContent="До сопротивлений · "+sum;
   };
-  for (const [type,list] of groups) {
+  for (const list of groups.values()) {
+    const {type,shot}=list[0];
+    const container=rows?.[shot]??block;
     const title=types[type]??type;
     const detail=node("details","gh-detail"), summary=node("summary",""), value=node("strong","");
-    summary.append(node("span","",title),value);
+    summary.append(node("span","",rows?(shots[shot].pending?"При попадании":"Урон")+" · "+title:title),value);
     detail.append(summary);
     const lines=list.map(p=>node("div","gh-part"));
     detail.append(...lines);
@@ -139,6 +155,10 @@ function controls(root,parent,i,parts,locked=false) {
     });
     function select(f) {
       choices.set(type,f);
+      for (const refresh of refreshers.get(type)) refresh(f);
+      update();
+    }
+    function refresh(f) {
       buttons.forEach((b,j)=>b.setAttribute("aria-pressed",String(factors[j]===f)));
       const base=list.reduce((s,p)=>s+Number(p.value),0);
       const adjusted=list.reduce((s,p,j)=>{
@@ -147,26 +167,52 @@ function controls(root,parent,i,parts,locked=false) {
         return s+n;
       },0);
       value.textContent=f===1?String(base):base+" → "+adjusted;
-      update();
     }
-    block.append(detail,bar);
-    select(1);
+    if (!refreshers.has(type)) refreshers.set(type,[]);
+    refreshers.get(type).push(refresh);
+    container.append(detail);
+    if (!locked) container.append(bar);
+    refresh(1);
   }
-  block.append(total);
+  update();
+  if (groups.size && !locked) block.append(total);
 }
 function result(root,panel,row,t,i,r,v,p) {
   target(row,t,v,r.save);
   if (!v || p.results.some(x=>x.waiting) || v.apply===false || ["word","pulse"].includes(p.id)) return;
-  const parts=v.hits?v.hits.flatMap((h,j)=>h.hit?[
-    {type:r.damage,value:h.value,label:"Луч "+(j+1),dice:h.dice},
-    {type:"necrotic",value:h.bonus,label:"Сглаз "+(j+1),dice:h.hexDice}
-  ]:[]):[{type:r.damage,value:v.amount??v.value,base:p.value??p.roll,dice:p.damageDice??p.dice,label:r.save?"После спасброска":"Урон"}];
-  controls(root,panel,i,parts);
+  if (v.hits) return hitRows(root,panel,i,r,v,false);
+  controls(root,panel,i,[{type:r.damage,value:v.amount??v.value,base:p.value??p.roll,dice:p.damageDice??p.dice,label:r.save?"После спасброска":"Урон"}]);
+}
+function hitRows(root,panel,i,r,v,locked) {
+  volley(root,panel,i,v.hits.map(h=>({
+    info:h.attack,text:h.text,hit:h.hit,crit:h.crit,
+    parts:h.hit?[{type:r.damage,value:h.value,dice:h.dice},
+      {type:"necrotic",value:h.bonus,label:"Сглаз",dice:h.hexDice}]:[]
+  })),locked);
+}
+function blastRows(root,box,card,locked) {
+  const slots=box.querySelectorAll(".gh-blast-series");
+  if (!slots.length) return false;
+  slots.forEach((slot,i)=>{
+    const t=card.targets[i];
+    if (!t?.blast?.hits) return;
+    slot.replaceChildren();
+    const shots=t.blast.hits.map((h,j)=>{
+      const d=t.damage.find(d=>d.index===j+1);
+      return {info:h.attack,hit:h.hit,crit:h.crit,parts:d?[
+        {type:d.type,value:d.value,dice:d.dice},
+        {type:"necrotic",value:d.hex,label:"Сглаз",dice:d.hexDice}
+      ]:[]};
+    });
+    volley(root,slot,i,shots,locked);
+  });
+  return true;
 }
 function legacy(root,card,locked) {
   const box=root.querySelector(".message-content")??root;
   skin(box,card);
   if (!game.user.isGM || locked || box.querySelector(".gh-legacy")) return;
+  if (blastRows(root,box,card,false)) return;
   const block=node("div","gh-legacy");
   block.append(node("div","gh-title","Цели"));
   for (const [i,t] of (card.targets??[]).entries()) {
@@ -228,6 +274,7 @@ Hooks.on("renderChatMessageHTML",(msg,html)=>{
     }
   }
   if (f.card?.targets && (game.user.isGM || f.card.showAttacks)) {
+    if (!game.user.isGM || f.card.applied || f.startedApply) blastRows(root,box,f.card,true);
     const beams=f.card.targets.flatMap(t=>t.blast?.hits??[]);
     box.querySelectorAll(".gh-blast-roll").forEach((el,i)=>{
       const h=beams[i];
@@ -238,7 +285,7 @@ Hooks.on("renderChatMessageHTML",(msg,html)=>{
   }
   if (!f.attackPrompt || msg.author?.id!==game.user.id) return;
   if (Array.isArray(f.attackResults)) {
-    f.attackResults.forEach(({name,info},i)=>attackRow(box,info,"Атака "+(i+1)+" · "+name));
+    volley(root,box,0,f.attackResults,true);
     return;
   }
   const entry=pending.get(f.attackPrompt);
@@ -253,4 +300,4 @@ Hooks.on("renderChatMessageHTML",(msg,html)=>{
     box.append(btn);
   }
 });
-GMHub.register({name:"cardUI",local:{attack,breakdown,reportAttack,attackRow,details,result,target,legacy,pick,amount,snapshot,skin,controls}});
+GMHub.register({name:"cardUI",local:{attack,breakdown,reportAttack,attackRow,volley,hitRows,details,result,target,legacy,pick,amount,snapshot,skin,controls}});

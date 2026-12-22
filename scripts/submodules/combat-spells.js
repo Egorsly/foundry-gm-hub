@@ -233,21 +233,21 @@ Hooks.on("renderChatMessageHTML",function renderCombat(msg,html){
   const panel=document.createElement("section");panel.className="combat-spells";root.append(panel);
   const line=text=>{const el=document.createElement("div");el.textContent=text;panel.append(el);return el;};
   const attackView=GMHub.lib("cardUI");
-  if (r.attack && !p.results) p.shots?.forEach((s,i)=>{
-    const name=p.targets.find(t=>t.uuid===s.target)?.name??"";
-    attackView?.attackRow(panel,s.info,"Атака "+(i+1)+" · "+name);
-  });
+  if (r.attack && !p.results && p.shots?.every(s=>s.info)) {
+    attackView?.volley(root,panel,0,p.shots.map(s=>({
+      name:p.targets.find(t=>t.uuid===s.target)?.name??"",info:s.info,pending:true,
+      parts:[{type:r.damage,value:msg.rolls[s.damage]?.total,dice:attackView.details(msg.rolls[s.damage])},
+        {type:"necrotic",label:"Сглаз",value:msg.rolls[s.hex]?.total,dice:attackView.details(msg.rolls[s.hex])}]
+    })),true);
+  }
   function resultRow(t,v) {
-    if (!v?.hits?.length || !v.hits.every(h=>h.attack)) return line(t.name+(v?" · "+v.text:""));
-    const el=line(t.name+" · КД "+v.hits[0].ac);
-    v.hits.forEach((h,i)=>attackView?.attackRow(panel,h.attack,"Атака "+(i+1)+" · "+
-      (h.crit?"крит":h.hit?"попадание":"промах")));
-    return el;
+    return line(t.name+(v?.hits?.length?(v.hits[0].ac?" · КД "+v.hits[0].ac:""):v?" · "+v.text:""));
   }
   if (state(msg)) {
     if (p.results && msg.author?.isGM) for (const [i,v] of p.results.entries()) {
       const row=resultRow(p.targets[i],v);
-      GMHub.lib("cardUI")?.target(row,p.targets[i],v,r.save);
+      attackView?.target(row,p.targets[i],v,r.save);
+      if (v.hits) attackView?.hitRows(root,panel,i,r,v,true);
     }
     line(state(msg));
     if (String(state(msg)).startsWith("Подтверждено") && msg.author?.isGM && r.move && !p.trigger) {
