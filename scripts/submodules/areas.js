@@ -647,8 +647,8 @@ async function fireEvent(tpl, def, ev, t, kind) {
     } } };
   }
 
-  await gmCard({ caster, color, html, rolls, damage: !!dmgRoll, flags });
-  if (saveRoll) await GMHub.lib("cardUI")?.publishRolls?.(label,[{token:t.document,die:saveRoll,ability:ev.save,dc:st.dc}]);
+  const parent=await gmCard({ caster, color, html, rolls, damage: !!dmgRoll, flags });
+  if (saveRoll) await GMHub.lib("cardUI")?.publishRolls?.(label,[{token:t.document,die:saveRoll,ability:ev.save,dc:st.dc}],null,parent);
   return true;
 }
 
@@ -827,7 +827,7 @@ async function resolveSaveCard(msg, mode, answered=null) {
       [`flags.world.${SAVEQ}.damageTotal`]: dmgRoll?.total ?? 0
     });
 
-    if (!answered) await GMHub.lib("cardUI")?.publishRolls?.(d.label,[{token:tokDoc,die:saveRoll,ability:d.save,dc:d.dc}]);
+    if (!answered) await GMHub.lib("cardUI")?.publishRolls?.(d.label,[{token:tokDoc,die:saveRoll,ability:d.save,dc:d.dc}],null,msg);
     log(`спасбросок ${tokDoc.name}: ${saveRoll.total} (${MODE_LABEL[mode]}) vs ${d.dc} → ${ok ? "успех" : "провал"}${dmgRoll ? `, урон ${dmgRoll.total}` : ""}`);
     return true;
   } catch (e) {

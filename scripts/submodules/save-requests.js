@@ -20,12 +20,31 @@ export function createSaveRequests({scope,gm,esc,resolve,warn,complete,publish})
   async function ask(parent,q,title,name) {
     if (!gm() || !parent.author?.isGM) return;
     const label=abilityNames[q.ability]??q.ability;
-    return ChatMessage.create({
+    const msg=await ChatMessage.create({
       whisper:[...game.users.filter(u=>u.isGM).map(u=>u.id),q.user],
       content:"<b>"+esc(name)+" · "+esc(title)+"</b><br>Спасбросок · "+esc(label)+" · СЛ "+esc(q.dc)+
         "<br>"+esc(labels[q.mode])+" · "+esc(game.users.get(q.user)?.name),
-      flags:{[scope]:{saveRequest:{...q,parent:parent.id}}}
+      flags:{[scope]:{saveRequest:{...q,parent:parent.id},inlineSave:true}}
     });
+    if (msg) {
+      await parent.setFlag(scope,"saveRevision",msg.id);
+      await refreshOwner(msg);
+    }
+    return msg;
+  }
+  // Никаких UUID целей или владельцев в общей карточке.
+  function publicCard(id) {
+    return game.messages.find(m=>m.author?.isGM && m.flags?.[scope]?.publicFor===id);
+  }
+  function questions(id,user) {
+    return game.messages.filter(m=>m.author?.isGM && m.flags?.[scope]?.inlineSave &&
+      request(m)?.parent===id && (!user || request(m).user===user));
+  }
+  async function refreshOwner(msg) {
+    const q=request(msg);
+    if (!msg.flags?.[scope]?.inlineSave) return;
+    const host=publicCard(q.parent)??questions(q.parent,q.user)[0];
+    if (host && host.id!==msg.id) await host.setFlag(scope,"saveRevision",Date.now());
   }
   function answerFor(msg,q) {
     return game.messages.find(m=>m.author?.id===q.user && reply(m)===msg.id && validRoll(m,q));
@@ -56,7 +75,14 @@ export function createSaveRequests({scope,gm,esc,resolve,warn,complete,publish})
       const ok=await complete(parent,q,die,answer?.author?.name??game.user.name);
       if (ok) {
         await msg.setFlag(scope,"saveClosed","Результат · "+die.total);
-        if (!answer && asGM) await publish?.("Спасбросок за игрока",[{token,die,ability:q.ability,dc:q.dc}]);
+        if (!answer && asGM) {
+          const existing=publicCard(parent.id);
+          await publish?.("Спасбросок за игрока",[{token,die,ability:q.ability,dc:q.dc,protectArea:q.protectArea}],parent);
+          if (!existing && publicCard(parent.id)) {
+            for (const child of questions(parent.id)) await child.setFlag(scope,"saveRevision",Date.now());
+          }
+        }
+        await refreshOwner(msg);
       }
     }).catch(warn).finally(()=>{if (queue.get(q.parent)===task) queue.delete(q.parent);});
     queue.set(q.parent,task);
@@ -69,9 +95,40 @@ export function createSaveRequests({scope,gm,esc,resolve,warn,complete,publish})
     }
   });
   Hooks.on("renderChatMessageHTML",(msg,html)=>{
-    const q=request(msg);
-    if (!q || !msg.author?.isGM || (!gm() && q.user!==game.user.id)) return;
     const root=html[0]??html, box=root.querySelector(".message-content")??root;
+    const hide=()=>{root.hidden=true;root.style?.setProperty("display","none","important");};
+    const f=msg.flags?.[scope], q=request(msg);
+    if (f?.saveReply && game.messages.get(f.saveReply)?.flags?.[scope]?.inlineSave) return hide();
+    if (!msg.author?.isGM) return;
+    if (q && !f?.inlineSave) {
+      if (gm() || q.user===game.user.id) control(msg,box);
+      return;
+    }
+    if (q) {
+      if (game.user.isGM && game.messages.get(q.parent)) return hide();
+      if (q.user!==game.user.id) return;
+      const list=questions(q.parent,q.user);
+      if (publicCard(q.parent) || list[0]?.id!==msg.id) return hide();
+      for (const child of list) control(child,box,child!==msg);
+    } else if (gm() && f?.saveRevision && f.publicFor==null && !f.spellState) {
+      const results=(f.spellCard??f.combatSpell)?.results;
+      for (const child of questions(msg.id)) {
+        const save=request(child);
+        if (!closed(child) && (results?.[save.index]?.waiting || (save.kind==="area" && !msg.flags.world?.areaSave?.done)))
+          control(child,box,true);
+      }
+    } else if (!game.user.isGM && f?.publicFor!=null) {
+      for (const child of questions(f.publicFor,game.user.id)) control(child,box,true);
+    }
+  });
+  function control(msg,box,caption=false) {
+    const q=request(msg);
+    if (caption) {
+      const row=document.createElement("div");
+      row.textContent=(foundry.utils.fromUuidSync(q.token)?.name??"Цель")+" · "+abilityNames[q.ability]+
+        " · СЛ "+q.dc+" · "+labels[q.mode];
+      box.append(row);
+    }
     if (closed(msg)) { box.append(String(closed(msg))); return; }
     const b=document.createElement("button");
     b.type="button";
@@ -99,7 +156,7 @@ export function createSaveRequests({scope,gm,esc,resolve,warn,complete,publish})
       finally { rolling.delete(msg.id); b.disabled=!!closed(msg) || (!gm() && !!answerFor(msg,q)); }
     };
     box.append(b);
-  });
+  }
   function recover() {
     if (!gm()) return;
     for (const msg of game.messages) {
@@ -109,7 +166,7 @@ export function createSaveRequests({scope,gm,esc,resolve,warn,complete,publish})
   }
   async function cancel(parent) {
     for (const msg of game.messages) if (request(msg)?.parent===parent.id && !closed(msg) && msg.author?.isGM)
-      await msg.setFlag(scope,"saveClosed","Отклонено ГМом");
+      { await msg.setFlag(scope,"saveClosed","Отклонено ГМом"); await refreshOwner(msg); }
   }
   return {owner,roll,ask,labels,recover,cancel};
 }

@@ -1,8 +1,8 @@
-import { installSlowVisuals } from "./slow-visuals.js?v=3.2.5";
-import { createSaveRequests } from "./save-requests.js?v=3.2.5";
-// GM Hub 3.2.5 · PHB 2014 · запрос игрока → расчёт ГМа → отдельное подтверждение.
+import { installSlowVisuals } from "./slow-visuals.js?v=3.2.6";
+import { createSaveRequests } from "./save-requests.js?v=3.2.6";
+// GM Hub 3.2.6 · PHB 2014 · запрос игрока → расчёт ГМа → отдельное подтверждение.
 import GMHub from "../core.js";
-import { animate, loopName } from "./spell-fx.js?v=3.2.5";
+import { animate, loopName } from "./spell-fx.js?v=3.2.6";
 
 const scope = "gm-hub", key = "spellCard";
 const kit = () => GMHub.lib("kit"), durations = () => GMHub.lib("durations");
@@ -273,6 +273,19 @@ function summary(p) {
     (p.dc?" · "+abilities[save]+" СЛ "+esc(p.dc):"")+
     (p.revert?"<br>Остаток урона "+p.overflow:p.repeat?"<br>Успех снимает состояние.":"<br>"+details+"<br>"+esc(hint)+
     (seconds?" · концентрация "+duration(p)/60+" мин · заменит прежнюю концентрацию":""));
+}
+// Переносим проверенный расчёт под управление ГМа. Исходные кости остаются в сообщении.
+async function advance(msg,field,p,content) {
+  if (!gm() || status(msg) || msg.getFlag(scope,field)?.results) fail("Заявка уже обработана.");
+  const changes={content,["flags."+scope+"."+field]:p,whisper:game.users.filter(u=>u.isGM).map(u=>u.id)};
+  if (!msg.author?.isGM) {
+    if (Object.keys(msg.flags?.[scope]??{}).some(k=>k!==field) || msg.flags?.world?.areaSave)
+      fail("Лишние данные в заявке. Повторите макрос.");
+    changes.author=game.user.id;
+  }
+  await msg.update(changes);
+  if (!msg.author?.isGM) fail("Не удалось передать карточку ГМу.");
+  return msg;
 }
 async function send(p,rolls=[]) {
   const users=game.users.filter(u=>u.isGM).map(u=>u.id);
@@ -564,7 +577,7 @@ function concentrationIds(a) {
   return a.effects.filter(e=>e.statuses.has("concentrating") || meta(e)?.anchor).map(e=>e.id).sort().join("/");
 }
 const saves=createSaveRequests({scope,gm,esc,resolve,warn,complete:completeSave,
-  publish:(title,entries)=>GMHub.lib("cardUI")?.publishRolls?.(title,entries)});
+  publish:(title,entries,parent)=>GMHub.lib("cardUI")?.publishRolls?.(title,entries,null,parent)});
 function outcome(p,rolled,total,skip=false,autoFail=false,deaf=false,mode=null,by=null) {
   const pass=deaf || (total!==null && total>=p.dc);
   const value=rolled!==null?Math.max(0,Math.floor(rolled/(pass?(rule(p).saveDivisor??1):1))):null;
@@ -617,7 +630,7 @@ async function calculate(p,modes=[],publicRolls=[]) {
       mode=Object.hasOwn(saves.labels,modes[index])?modes[index]:"normal";
       const user=saves.owner(a);
       if (user) {
-        const waiting={index,user:user.id,token:t.uuid,actor:a.uuid,ability:save,dc:p.dc,mode,rolled};
+        const waiting={index,user:user.id,token:t.uuid,actor:a.uuid,ability:save,dc:p.dc,mode,rolled,protectArea:!!p.cubeCenter};
         p.results.push({apply:false,waiting,text:"Ждём · "+user.name+" · "+saves.labels[mode]});
         continue;
       }
@@ -680,7 +693,7 @@ Hooks.on("renderChatMessageHTML",function renderSpellCard(msg,html){
   }
   if (status(msg)) {
     panel.append(String(status(msg)));
-    if (p.id==="slow" && !p.repeat && ready && String(status(msg)).startsWith("Подтверждено")) delayButton(panel,p);
+    if (p.id==="slow" && !p.repeat && ready && String(status(msg)).startsWith("Подтверждено")) delayButton(panel,p,msg);
     return;
   }
   function button(label,fn) {
@@ -721,12 +734,8 @@ Hooks.on("renderChatMessageHTML",function renderSpellCard(msg,html){
       if (copy.roll!=null) copy.damageDice=view?.details(msg.rolls?.[0]);
       const publicRolls=[];
       if (!await calculate(copy,modes.map(s=>s.value),publicRolls) || !gm() || status(msg)) return;
-      await msg.setFlag(scope,"spellState","Подготовка результата · повтор заблокирован");
-      if (!gm()) fail("Активный ГМ сменился.");
-      const result=await send(copy);
-      if (!result) fail("Карточка результата не создана. Повторите макрос.");
-      await msg.setFlag(scope,"spellState","Результаты в отдельной карточке");
-      await view?.publishRolls?.(rule(copy).name,publicRolls,source);
+      const result=await advance(msg,key,copy,frame(copy));
+      await view?.publishRolls?.(rule(copy).name,publicRolls,source,result);
       for (const r of copy.results) if (r.waiting) {
         const {rolled,...q}=r.waiting;
         await saves.ask(result,q,rule(copy).name,copy.targets[q.index].name);
@@ -1034,7 +1043,7 @@ Hooks.on("canvasReady",()=>{
 });
 Hooks.on("updateWorldTime",()=>single("sweep",sweep));
 GMHub.register({
-  name:"spellCards",local:{saves,concentrate,endConcentration,concentrationIds,rule,onMarkedHit,areaFx,expireOnUse,cast,cubeArea,slowArea,itemCast,itemCost,payItem,turn,slot,choose,chooseResource,resourcePlan,spellSlots,formula,duration,save,draft,post,hexOn,bonus,meta,abilities},
+  name:"spellCards",local:{saves,advance,concentrate,endConcentration,concentrationIds,rule,onMarkedHit,areaFx,expireOnUse,cast,cubeArea,slowArea,itemCast,itemCost,payItem,turn,slot,choose,chooseResource,resourcePlan,spellSlots,formula,duration,save,draft,post,hexOn,bonus,meta,abilities},
   onReady:()=>{
     installSlowVisuals(animate);
     saves.recover();
@@ -1047,7 +1056,7 @@ GMHub.register({
 });
 
 // Дополнительный к20 для произнесения за действие. ГМ решает, когда завершить каст.
-function delayButton(panel,p) {
+function delayButton(panel,p,msg) {
   const b=document.createElement("button");
   b.textContent="Замедление · проверить заклинание за действие";
   b.type="button";
@@ -1059,10 +1068,11 @@ function delayButton(panel,p) {
     if (!who) return;
     const t=affected.find(t=>t.uuid===who);
     const roll=await new Roll("1d"+rule(p).delayDie).evaluate();
-    await ChatMessage.create({flags:{[scope]:{notice:true}},whisper:game.users.filter(u=>u.isGM).map(u=>u.id),rolls:[roll],
-      content:"<b>Замедление · "+esc(t.name)+" · "+roll.total+"</b><br>"+(roll.total>=rule(p).delayAt?
-        "Отложите подтверждение до следующего хода. Нужно снова потратить действие, иначе заклинание пропадает.":
-        "Можно подтвердить заклинание сейчас.")});
+    const text=roll.total>=rule(p).delayAt?
+      "Отложите подтверждение до следующего хода. Нужно снова потратить действие, иначе заклинание пропадает.":
+      "Можно подтвердить заклинание сейчас.";
+    await msg.update({content:frame(p)+"<b>Замедление · "+esc(t.name)+" · "+roll.total+"</b><br>"+text,
+      rolls:[...msg.rolls,roll]});
   });
   panel.append(b);
 }

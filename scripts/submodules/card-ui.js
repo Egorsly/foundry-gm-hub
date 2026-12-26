@@ -75,7 +75,7 @@ function breakdown(roll,{abl,mod,prof,bonus="",penalty="",nat}) {
 }
 // Публикуем только итог уже брошенных костей. У служебной карточки остаются
 // её адресаты, ссылки на документы и кнопки применения.
-async function publishRolls(title,entries,source=null) {
+async function publishRolls(title,entries,source=null,parent=null) {
   if (!game.user.isGM || game.users.activeGM?.id!==game.user.id || !entries.length) return;
   try {
     const esc=value=>foundry.utils.escapeHTML(String(value));
@@ -106,8 +106,12 @@ async function publishRolls(title,entries,source=null) {
     }
     if (!rows.length) return;
     const heading=hidden(source)?"Броски ГМа":(source?.name?source.name+" · ":"")+title;
-    await ChatMessage.create({whisper:[],blind:false,speaker:{alias:game.user.name},
-      content:"<h3>"+esc(heading)+"</h3>"+rows.join(""),flags:{[scope]:{notice:true}}});
+    const group=parent?.id;
+    const existing=group!=null && game.messages.find(m=>m.author?.isGM && m.flags?.[scope]?.publicFor===group);
+    if (existing) return await existing.update({content:existing.content+rows.join("")});
+    return await ChatMessage.create({whisper:[],blind:false,speaker:{alias:game.user.name},
+      content:"<h3>"+esc(heading)+"</h3>"+rows.join(""),
+      flags:{[scope]:{notice:true,...(group!=null?{publicFor:group}:{})}}});
   } catch (error) {
     console.warn("gm-hub | публикация бросков",error);
     ui.notifications.warn("Не удалось показать бросок всем. Результат сохранён у ГМа.");
@@ -308,6 +312,14 @@ Hooks.on("renderChatMessageHTML",(msg,html)=>{
   if (msg.flags?.polymorph) skin((html[0]??html).querySelector(".message-content")??(html[0]??html));
   if (!f || !(f.notice || f.attackPrompt || f.saveRequest || f.saveReply || f.spellCard || f.combatSpell || f.card)) return;
   const root=html[0]??html,box=root.querySelector(".message-content")??root;
+  // У мастера уже есть полный расчёт. Для игроков публикуется только безопасное представление.
+  if ((f.attackPrompt && msg.author?.id!==game.user.id) ||
+      (f.publicFor!=null && game.user.isGM && game.messages.get(f.publicFor)) ||
+      (!game.user.isGM && (f.spellCard || f.combatSpell) && msg.whisper?.length)) {
+    root.hidden=true;
+    root.style?.setProperty("display","none","important");
+    return;
+  }
   skin(box,f.combatSpell??f.spellCard??f.card);
   if (f.saveReply) {
     const parent=game.messages.get(f.saveReply);

@@ -94,4 +94,8 @@ GMHub.register({name:"hitReaction",onReady(){
   for (const phase of ["AttackRollComplete","postCheckHits","preDamageRoll","DamageRollComplete","RollComplete"])
     Hooks.on("midi-qol."+phase,incoming);
   Hooks.on("createChatMessage",messageHit);
+  Hooks.on("updateChatMessage",(msg,d)=>{
+    const f=d.flags?.["gm-hub"];
+    if (f?.combatSpell?.results || f?.card?.targets || d["flags.gm-hub.combatSpell"]?.results) messageHit(msg);
+  });
 }});

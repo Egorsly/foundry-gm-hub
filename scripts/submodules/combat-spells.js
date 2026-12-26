@@ -107,12 +107,19 @@ function destinations(src,targets,p) {
   }
   return moves;
 }
-async function send(p,rolls=[]) {
+function frame(p) {
   const r=validateRule(p);
   const lines=[p.tag,r.name,p.source,r.hint,...(r.attack && p.shots?.every(s=>s.info)?[]:p.lines??[]),...(!p.results?p.targets.map(t=>t.name):[])];
-  const content='<section style="border-left:4px solid '+r.color+';padding:6px">'+lines.filter(Boolean)
+  return '<section style="border-left:4px solid '+r.color+';padding:6px">'+lines.filter(Boolean)
     .map((l,i)=>i===1?"<h3>"+esc(l)+"</h3>":"<div>"+esc(l)+"</div>").join("")+'</section>';
-  return ChatMessage.create({whisper:game.users.filter(u=>u.isGM).map(u=>u.id),content,rolls,flags:{[scope]:{[key]:p}}});
+}
+async function send(p,rolls=[],prompt=null) {
+  const data={whisper:game.users.filter(u=>u.isGM).map(u=>u.id),content:frame(p),rolls,flags:{[scope]:{[key]:p}}};
+  if (game.user.isGM && prompt?.getFlag?.(scope,"attackPrompt") && prompt.author?.id===game.user.id) {
+    await prompt.update({...data,["flags."+scope+".-=attackPrompt"]:null,["flags."+scope+".-=attackResults"]:null});
+    return prompt;
+  }
+  return ChatMessage.create(data);
 }
 // Только вызывающий клиент хранит функцию. Через чат передаётся решение ГМа.
 const pending=new Map();
@@ -174,6 +181,7 @@ function attackResult(src,t,p,rolls) {
   return {hits,pass:!hits.some(h=>h.hit),text:hits.map(h=>h.text).join(" / ")};
 }
 async function calculate(msg,p,modes) {
+  if (flag(msg)?.results || state(msg)) return;
   const {src,targets}=await context(p,msg.author),r=p.rules.combat;
   p.source=src.name;p.targets=targets.map(ref);
   if (!gm() || state(msg)) return;
@@ -221,20 +229,23 @@ async function calculate(msg,p,modes) {
     p.results.push(outcome(p,null));
   }
   if (!gm() || state(msg)) return;
-  await msg.setFlag(scope,"spellState","Результаты в отдельной карточке");
   if (p.notify) p.requestId=msg.id;
-  const result=await send(p);
+  const result=await cards().advance(msg,key,p,frame(p));
   if (r.attack) publicRolls.sort((a,b)=>a.index-b.index);
-  if (result && publicRolls.length) await GMHub.lib("cardUI")?.publishRolls?.(r.name,publicRolls,src);
+  if (result && publicRolls.length) await GMHub.lib("cardUI")?.publishRolls?.(r.name,publicRolls,src,result);
   for (const v of p.results) if (v.waiting) await cards().saves.ask(result,v.waiting,r.name,p.targets[v.waiting.index].name);
 }
 // Для атак броски уже в сообщении заклинателя. ГМ автоматически сверяет их с КД.
 // calculate только публикует результат. Применение остаётся отдельной кнопкой ГМа.
-Hooks.on("createChatMessage",msg=>{
+function autoAttack(msg) {
   const p=flag(msg);
   if (!gm() || !p?.rules?.combat?.attack || p.results || p.trigger || state(msg)) return;
   if (foundry.utils.fromUuidSync(p.src)?.parent!==canvas.scene) return;
   return once("msg/"+msg.id,()=>calculate(msg,clone(p),[]));
+}
+Hooks.on("createChatMessage",autoAttack);
+Hooks.on("updateChatMessage",(msg,d)=>{
+  if (d.flags?.[scope]?.[key]?.shots) return autoAttack(msg);
 });
 Hooks.on("renderChatMessageHTML",function renderCombat(msg,html){
   if (!gm() || !flag(msg)) return;
@@ -476,9 +487,11 @@ async function reportPosition(info,t) {
   if (!src?.actor) return;
   const point=center(t);
   const label=canvas.scene===t.parent?canvas.grid.getOffset(point):null;
-  await ChatMessage.create({flags:{[scope]:{notice:true}},whisper:game.users.filter(u=>u.isGM || src.actor.testUserPermission(u,"OWNER")).map(u=>u.id),
+  const last=game.messages.find?.(m=>m.author?.isGM && m.flags?.[scope]?.position===info.cast && m.flags?.[scope]?.target===t.uuid);
+  const data={flags:{[scope]:{notice:true,position:info.cast,target:t.uuid}},whisper:game.users.filter(u=>u.isGM || src.actor.testUserPermission(u,"OWNER")).map(u=>u.id),
     content:"<b>"+esc(info.name)+"</b> · "+esc(t.name)+" · "+esc(t.parent.name)+
-      (label?" · ряд "+(label.i+1)+", столбец "+(label.j+1):" · "+Math.round(point.x)+", "+Math.round(point.y))});
+      (label?" · ряд "+(label.i+1)+", столбец "+(label.j+1):" · "+Math.round(point.x)+", "+Math.round(point.y))};
+  if (last && info.cast) await last.update(data); else await ChatMessage.create(data);
 }
 async function syncBlind(e,t,f) {
   const d=t.parent.grid.size, c=center(t);
