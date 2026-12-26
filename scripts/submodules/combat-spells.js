@@ -74,6 +74,13 @@ async function context(p,author) {
   const cost=cards().itemCost(p,src);
   if (p.dc && p.dc!==kit().spellDC(src.actor)) fail("СЛ изменилась.");
   if (r.radius || r.teleport) checkPoint(src,p);
+  if (r.transit) {
+    const v=r.transit;
+    if (!r.teleport || !r.self || targets.length!==1 || targets[0]!==src ||
+        ![v.hideMs,v.arrivalFxMs,v.appearAfterFxMs,v.fadeInMs,v.fadeOutMs].every(ms=>integer(ms,0,5000)) ||
+        v.hideMs>=v.arrivalFxMs+v.appearAfterFxMs || !Number.isFinite(v.scale) || v.scale<=0 || v.scale>10 ||
+        !Number.isFinite(v.rate) || v.rate<=0 || v.rate>5) fail("Проверьте параметры анимации перемещения.");
+  }
   if (r.excludeSelf && feet(src.parent,center(src),p.point)>0.1) fail("Заклинатель переместился.");
   if (r.radius && !r.zone) {
     const set=new Set(areaTargets(src,p).map(t=>t.uuid));
@@ -350,6 +357,7 @@ async function confirm(msg,p,checks,factor=()=>1) {
     try {await zone(src,p,anchor);}
     catch(error) {if (anchor) await cards().endConcentration(anchor);throw error;}
   }
+  else if (r.teleport && p.moves && r.transit) await timedTeleport(src,p);
   else if (r.teleport && p.moves) {
     for (const t of targets) visual(r.fx[0],t.object,null,t.width*1.7);
     await src.parent.updateEmbeddedDocuments("Token",p.moves,{animate:false,teleport:true});
@@ -391,6 +399,44 @@ async function confirm(msg,p,checks,factor=()=>1) {
   await msg.setFlag(scope,"spellState","Подтверждено"+(factor.note?.(p.targets,checks)??""));
   if (p.notify) await notifyCaster(p,true,targets.filter((t,i)=>checks[i]===false && !t.hidden).map(t=>t.id));
 
+}
+// Оба клипа привязаны к координатам. Все задержки считаются от одного старта.
+async function timedTeleport(src,p) {
+  const r=p.rules.combat,v=r.transit,scene=src.parent,move=p.moves[0];
+  const alpha=src.alpha??1,origin=center(src),dest=center({...move,width:src.width,height:src.height,parent:scene});
+  const transfer=()=>scene.updateEmbeddedDocuments("Token",[{...move,alpha}],{animate:false,teleport:true});
+  if (src.hidden || !globalThis.Sequence || !r.fx.slice(0,2).some(file=>kit().has(file))) return transfer();
+  const size=Math.max(src.width,src.height)*scene.grid.size*v.scale;
+  const start=Date.now();
+  const until=async ms=>{
+    const left=ms-(Date.now()-start);
+    if (left>0) await kit().wait(left);
+  };
+  try {
+    let seq=new globalThis.Sequence();
+    for (const [i,point] of [origin,dest].entries()) {
+      if (!kit().has(r.fx[i])) continue;
+      seq=seq.effect().file(r.fx[i]).atLocation(point).size(size).playbackRate(v.rate)
+        .fadeIn(v.fadeInMs).fadeOut(v.fadeOutMs).delay(i?v.arrivalFxMs:0);
+    }
+    Promise.resolve(seq.play()).catch(e=>console.warn("gm-hub/combatSpells | teleport FX",e));
+  } catch (e) {
+    console.warn("gm-hub/combatSpells | teleport FX",e);
+    return transfer();
+  }
+  await until(v.hideMs);
+  let moved=false;
+  try {
+    await src.update({alpha:0},{animate:false});
+    await until(v.arrivalFxMs+v.appearAfterFxMs);
+    if (canvas.scene!==scene || center(src).x!==origin.x || center(src).y!==origin.y ||
+        !destinations(src,[src],p)) fail("Условия перемещения изменились.");
+    const updated=await transfer();
+    if (Array.isArray(updated) && !updated.length) fail("Перемещение отменено.");
+    moved=true;
+  } finally {
+    if (!moved) await src.update({alpha},{animate:false});
+  }
 }
 async function damage(a,value,type) {
   if (value>0) await a.applyDamage([{value,type,properties:new Set(["mgc"])}]);
