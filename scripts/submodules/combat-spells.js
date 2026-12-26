@@ -79,6 +79,16 @@ async function context(p,author) {
         GMHub.lib("particleFlight").checkSand(r.particles))
       fail("Проверьте параметры перемещения и частиц.");
   }
+  if (r.portal) {
+    const v=r.portal;
+    if (!r.teleport || !r.self || r.transit || r.particles || targets.length>2 || r.fx.length!==2 ||
+        ![v.openMs,v.walkMs,v.lagMs,v.tailMs,v.exitMs,v.hideMs,v.fadeInMs,v.fadeOutMs,v.scaleMs,
+          v.overlapMs,v.collapseMs,v.collapseInMs,v.collapseOutMs].every(ms=>integer(ms,0,5000)) ||
+        ![v.scale,v.opacity,v.rotation,v.overshoot].every(Number.isFinite) || Math.abs(v.rotation)>360 ||
+        v.scale<=0 || v.scale>10 || v.opacity<=0 || v.opacity>1 || v.overshoot<0.71 || v.overshoot>5 ||
+        !v.walkMs || !v.collapseMs || v.hideMs>=v.openMs || v.exitMs>=v.openMs)
+      fail("Проверьте параметры порталов.");
+  }
   if (r.transit) {
     const v=r.transit;
     if (!r.teleport || !r.self || targets.length!==1 || targets[0]!==src ||
@@ -366,12 +376,14 @@ async function confirm(msg,p,checks,factor=()=>1) {
     const gmHubFlight={from:center(src),to:p.point,settings:r.particles,seed:Math.floor(Math.random()*4294967296)};
     await src.parent.updateEmbeddedDocuments("Token",p.moves,{animate:false,teleport:true,gmHubFlight});
   }
+  else if (r.teleport && p.moves && r.portal) await portalTransit(src,targets,p);
   else if (r.teleport && p.moves && r.transit) await timedTeleport(src,p);
   else if (r.teleport && p.moves) {
     for (const t of targets) visual(r.fx[0],t.object,null,t.width*1.7);
     await src.parent.updateEmbeddedDocuments("Token",p.moves,{animate:false,teleport:true});
     for (const t of targets) visual(r.fx[1],t.object,null,t.width*1.7);
   } else {
+    if (r.portal) await portalTransit(src,targets,p);
     if (r.radius) {
       if (r.fx[1]) visual(r.fx[1],src.object,p.point);
       visual(r.fx[0],p.point,null,diameter(src.parent,r)/src.parent.grid.size);
@@ -393,7 +405,7 @@ async function confirm(msg,p,checks,factor=()=>1) {
         }
         if (!landed) continue;
       } else {
-        if (!r.radius && !t.hidden) visual(r.fx[0],r.beam?src.object:t.object,r.beam?t.object:null,t.width*1.6);
+        if (!r.radius && !r.portal && !t.hidden) visual(r.fx[0],r.beam?src.object:t.object,r.beam?t.object:null,t.width*1.6);
         if (v.amount) await damage(a,adjusted(i,v.amount),r.damage);
       }
       if (p.trigger && (r.endAlways || (v.pass && r.endSave))) {
@@ -410,6 +422,99 @@ async function confirm(msg,p,checks,factor=()=>1) {
 
 }
 // Оба клипа привязаны к координатам. Все задержки считаются от одного старта.
+// Оба среза одного прохода движутся одновременно. Координаты фиксируем до обновления документов.
+async function portalTransit(src,targets,p) {
+  const r=p.rules.combat,v=r.portal,scene=src.parent,grid=scene.grid.size;
+  const transfer=async moves=>{
+    const updated=await scene.updateEmbeddedDocuments("Token",moves,{animate:false,teleport:true});
+    if (Array.isArray(updated) && updated.length!==moves.length) fail("Перемещение отменено.");
+  };
+  const fallback=()=>p.moves?transfer(p.moves):undefined;
+  if (!globalThis.Sequence || targets.some(t=>t.hidden || !t.object || t.alpha===0) ||
+      !r.fx.every(file=>kit().has(file))) return fallback();
+
+  const starts=targets.map(center),alpha=targets.map(t=>({_id:t.id,alpha:t.alpha??1}));
+  const offset=(a,n,k)=>({x:a.x+n.x*k,y:a.y+n.y*k});
+  const delta=(a,b)=>({x:a.x-b.x,y:a.y-b.y});
+  const length=a=>Math.hypot(a.x,a.y);
+  const direction=delta(p.point,starts[0]);
+  // Выбираем соседнюю клетку с той стороны, где оба токена перед маской.
+  function gate(points,sign) {
+    const options=[];
+    for (let x=-1;x<=1;x++) for (let y=-1;y<=1;y++) {
+      if (!x && !y) continue;
+      const at=offset(points[0],{x,y},grid*Math.max(src.width,src.height,1));
+      const n={x:x/Math.hypot(x,y),y:y/Math.hypot(x,y)};
+      const clear=points.every((c,i)=>(at.x-c.x)*n.x+(at.y-c.y)*n.y>=
+        grid*(Math.abs(n.x)*targets[i].width+Math.abs(n.y)*targets[i].height)/2);
+      if (clear) options.push({at,n,inside:canvas.dimensions.sceneRect.contains(at.x,at.y),
+        score:sign*(direction.x*n.x+direction.y*n.y)});
+    }
+    return options.sort((a,b)=>b.inside-a.inside || b.score-a.score)[0];
+  }
+  const ends=p.moves?.map((move,i)=>offset(starts[i],delta(move,targets[i]),1));
+  const arrival=v.openMs+v.walkMs+(targets.length-1)*v.lagMs;
+  const total=arrival+v.tailMs;
+  const entry=gate(starts,1),exit=ends && gate(ends,-1);
+  let start,failed=false;
+  const simple=e=>{
+    failed=true;
+    console.warn("gm-hub/combatSpells | portal FX",e);
+    visual(r.fx[0],entry.at,null,v.scale);
+    if (exit) visual(r.fx[1],exit.at,null,v.scale,null,false,v.exitMs);
+  };
+  try {
+    let seq=new globalThis.Sequence();
+    for (const [i,g] of (ends?[entry,exit]:[entry]).entries()) {
+      const delay=i*v.exitMs;
+      seq=seq.effect().file(r.fx[i]).atLocation(g.at).size(grid*v.scale).opacity(v.opacity)
+        .rotateTowards(i?ends[0]:starts[0],{rotationOffset:v.rotation})
+        .duration(ends?total-delay:v.collapseMs).delay(delay).zIndex(1);
+      seq=ends?seq.fadeIn(v.fadeInMs).fadeOut(v.fadeOutMs).scaleIn(0,v.scaleMs,{ease:"easeOutBack"})
+        :seq.fadeIn(v.collapseInMs).fadeOut(v.collapseOutMs).scaleOut(0,v.scaleMs,{ease:"easeInBack"});
+    }
+    if (ends) for (const [i,t] of targets.entries()) {
+      const delay=v.openMs+i*v.lagMs;
+      for (const [j,{at,n}] of [entry,exit].entries()) {
+        const cell=delta(j?ends[i]:starts[i],at);
+        const over=grid*Math.max(t.width,t.height)*v.overshoot;
+        const behind=offset({x:0,y:0},n,j?length(delta(starts[i],entry.at)):over);
+        const base=j?behind:cell,move=delta(j?cell:behind,base);
+        const span=2*(grid+length(cell)+length(behind));
+        const edge={x:-n.y*span,y:n.x*span},other={x:-edge.x,y:-edge.y};
+        const points=[edge,other,offset(other,n,-span),offset(edge,n,-span)];
+        seq=seq.effect().copySprite(t.object).atLocation(at).spriteOffset(base)
+          .shape("polygon",{points,isMask:true}).duration(arrival+v.overlapMs).zIndex(2);
+        for (const axis of ["x","y"]) seq=seq.animateProperty("sprite","position."+axis,
+          {from:0,to:move[axis],duration:v.walkMs,ease:"easeInOutSine",delay});
+      }
+    }
+    start=Date.now();
+    Promise.resolve(seq.play()).catch(simple);
+  } catch(e) {
+    start=Date.now();
+    simple(e);
+  }
+  if (!ends) return;
+  const until=ms=>kit().wait(Math.max(0,start+ms-Date.now()));
+  await until(v.hideMs);
+  // Переносим группу одной операцией, чтобы спутник не остался один при отмене.
+  let hidden=false,moved=false;
+  try {
+    if (!failed) {
+      hidden=true;
+      await scene.updateEmbeddedDocuments("Token",targets.map(t=>({_id:t.id,alpha:0})),{animate:false});
+    }
+    await until(failed?v.openMs:arrival);
+    if (canvas.scene!==scene || targets.some((t,i)=>length(delta(center(t),starts[i])) || t.hidden) ||
+        !destinations(src,targets,p)) fail("Условия перемещения изменились.");
+    await transfer(p.moves.map((move,i)=>({...move,alpha:alpha[i].alpha})));
+    moved=true;
+  } finally {
+    if (hidden && !moved) await scene.updateEmbeddedDocuments("Token",alpha,{animate:false});
+  }
+}
+
 async function timedTeleport(src,p) {
   const r=p.rules.combat,v=r.transit,scene=src.parent,move=p.moves[0];
   const alpha=src.alpha??1,origin=center(src),dest=center({...move,width:src.width,height:src.height,parent:scene});
@@ -453,7 +558,7 @@ async function damage(a,value,type) {
 function visual(file,at,to,size=1,loop=null,miss=false,delay=0) {
   if (!file || !at || !globalThis.Sequence || !kit().has(file)) return;
   try {
-    let v=new Sequence().effect().file(file).atLocation(at).delay(delay);
+    let v=new globalThis.Sequence().effect().file(file).atLocation(at).delay(delay);
     if (to) v=v.stretchTo(to).missed(miss);
     else v=v.size(size,{gridUnits:true});
     if (loop) {if (at.document) v=v.attachTo(at);v=v.persist().name(loop);}
