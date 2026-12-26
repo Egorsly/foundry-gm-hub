@@ -74,6 +74,11 @@ async function context(p,author) {
   const cost=cards().itemCost(p,src);
   if (p.dc && p.dc!==kit().spellDC(src.actor)) fail("СЛ изменилась.");
   if (r.radius || r.teleport) checkPoint(src,p);
+  if (r.particles) {
+    if (!r.teleport || !r.self || r.transit || targets.length!==1 || targets[0]!==src ||
+        GMHub.lib("particleFlight").checkSand(r.particles))
+      fail("Проверьте параметры перемещения и частиц.");
+  }
   if (r.transit) {
     const v=r.transit;
     if (!r.teleport || !r.self || targets.length!==1 || targets[0]!==src ||
@@ -356,6 +361,10 @@ async function confirm(msg,p,checks,factor=()=>1) {
   if (r.zone) {
     try {await zone(src,p,anchor);}
     catch(error) {if (anchor) await cards().endConcentration(anchor);throw error;}
+  }
+  else if (r.teleport && p.moves && r.particles) {
+    const gmHubFlight={from:center(src),to:p.point,settings:r.particles,seed:Math.floor(Math.random()*4294967296)};
+    await src.parent.updateEmbeddedDocuments("Token",p.moves,{animate:false,teleport:true,gmHubFlight});
   }
   else if (r.teleport && p.moves && r.transit) await timedTeleport(src,p);
   else if (r.teleport && p.moves) {
