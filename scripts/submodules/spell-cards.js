@@ -1,8 +1,8 @@
-import { installSlowVisuals } from "./slow-visuals.js?v=3.2.4";
-import { createSaveRequests } from "./save-requests.js?v=3.2.4";
-// GM Hub 3.2.4 · PHB 2014 · запрос игрока → расчёт ГМа → отдельное подтверждение.
+import { installSlowVisuals } from "./slow-visuals.js?v=3.2.5";
+import { createSaveRequests } from "./save-requests.js?v=3.2.5";
+// GM Hub 3.2.5 · PHB 2014 · запрос игрока → расчёт ГМа → отдельное подтверждение.
 import GMHub from "../core.js";
-import { animate, loopName } from "./spell-fx.js?v=3.2.4";
+import { animate, loopName } from "./spell-fx.js?v=3.2.5";
 
 const scope = "gm-hub", key = "spellCard";
 const kit = () => GMHub.lib("kit"), durations = () => GMHub.lib("durations");
@@ -523,10 +523,16 @@ async function context(p) {
       fail("Лечение доступно один раз в свой ход.");
     if (p.id==="bonus" && hexOn(src,targets[0])?.uuid!==anchor.uuid) fail("На цели нет этого Сглаза.");
     if (p.id==="transfer") {
-      p.ability=meta(anchor).ability;
-      const old=await resolve(meta(anchor).target);
-      if (old?.actor?.system.attributes.hp.value!==0 && !meta(anchor).down) fail("Старая цель не падала до 0 ОЗ.");
-      if (p.turn && (!meta(anchor).down || p.turn===meta(anchor).down || game.combat.combatant.tokenId!==src.id)) fail("Перенос возможен в последующий свой ход.");
+      const m=meta(anchor);
+      if (anchor.isSuppressed || p.from && p.from!==m.target) fail("Метка изменилась. Повторите перенос.");
+      if (targets[0].uuid===m.target) fail("Выберите другую цель Сглаза.");
+      p.from=m.target;
+      p.ability=m.ability;
+      const old=await resolve(m.target);
+      if (!m.down && old?.actor?.system.attributes?.hp?.value!==0) fail("Старая цель не падала до 0 ОЗ.");
+      if (p.turn && (p.turn===(m.down || m.markedTurn) || game.combat.combatant?.tokenId!==src.id))
+        fail("Перенос возможен в последующий свой ход.");
+      if (p.turn && !m.down && p.view && !p.results) p.view.lines=["Нет отметки времени падения. Подтвердите, только если цель упала до начала этого хода.",...(p.view.lines??[]).slice(-3)];
     }
   }
   if (["hex","transfer"].includes(p.id) && !Object.hasOwn(abilities,p.ability)) fail("Не выбрана характеристика.");
@@ -796,6 +802,7 @@ async function endConcentration(effect) {
 async function concentrate(p,src,targets,activity) {
   const a=src.actor;
   const spell={rules:p.rules,started:game.time.worldTime,seconds:duration(p),anchor:p.id,src:p.src,level:p.level,ability:p.ability,target:targets[0].uuid};
+  if (p.id==="hex") spell.markedTurn=turn();
   if (p.id==="invisible") spell.members=targets.map(t=>t.uuid);
   if (activity) {
     const units=spell.seconds%3600===0?"hours":spell.seconds%60===0?"minutes":"seconds";
@@ -855,12 +862,10 @@ async function applyOne(p,src,t,r,anchor,beast,factor=1) {
   if (id==="bonus") return bonus(src,t,p.roll,factor);
   if (id==="aura") return;
   if (id==="poly") return transform(p,src,t,anchor,beast);
-  if (id==="transfer") {
-    const old=await resolve(meta(anchor).target);
-    for (const e of old?.actor?.effects??[]) if (meta(e)?.link===anchor.uuid) await e.delete();
-    await anchor.update({"flags.gm-hub.spell.target":t.uuid,"flags.gm-hub.spell.down":null});
-    id="hex";
-  }
+  const transfer=id==="transfer";
+  const old=transfer?await resolve(p.from):null;
+  const previous=old?.actor?.effects?.filter(e=>meta(e)?.link===anchor.uuid)??[];
+  if (transfer) id="hex";
   const opts={concentration:src.actor,concentrationEffectId:anchor.id};
   if (["protect","hold","hex","fire"].includes(id)) opts.anims=[loopName(t,anchor)];
   const lit=isLit(a);
@@ -880,6 +885,13 @@ async function applyOne(p,src,t,r,anchor,beast,factor=1) {
   },opts);
   const [e]=await a.createEmbeddedDocuments("ActiveEffect",[data]);
   if (!e) fail("Не удалось создать эффект.");
+  if (transfer) {
+    try {
+      await anchor.update({"flags.gm-hub.spell.target":t.uuid,"flags.gm-hub.spell.down":null,
+        "flags.gm-hub.spell.markedTurn":turn()});
+    } catch (error) { await e.delete(); throw error; }
+    for (const mark of previous) await mark.delete();
+  }
   if (id==="fire") {
     await syncVisibility(a);
     await t.update({"light.dim":Math.max(rule(p).dim,t.light.dim),"light.color":rule(p).color});
@@ -967,12 +979,23 @@ Hooks.on("dnd5e.applyDamage",(actor,amount,options)=>{
   const t=actor.token??actor.getActiveTokens()?.find(x=>x.document.getFlag(scope,"poly"))?.document;
   if (t?.getFlag(scope,"poly")) checkForm(t,excess.get(options)??0).catch(warn);
 });
-Hooks.on("updateActor",(actor,change)=>{
-  if (!gm() || actor.system.attributes?.hp?.value!==0 || !change.system?.attributes?.hp) return;
-  for (const e of actor.effects) if (meta(e)?.id==="hex") {
-    resolve(meta(e).link).then(x=>x?.update({"flags.gm-hub.spell.down":turn()||"outside"})).catch(warn);
+async function rememberDown(actor) {
+  if (!gm() || actor?.system?.attributes?.hp?.value!==0) return;
+  const stamp=turn()||"outside";
+  for (const e of actor.effects) {
+    const mark=meta(e);
+    if (mark?.id!=="hex" || e.disabled) continue;
+    const anchor=await resolve(mark.link), m=meta(anchor);
+    if (m?.anchor==="hex" && !m.down && m.target===mark.target)
+      await anchor.update({"flags.gm-hub.spell.down":stamp});
   }
+}
+Hooks.on("deleteToken",t=>rememberDown(t.actor).catch(warn));
+Hooks.on("updateActor",actor=>rememberDown(actor).catch(warn));
+Hooks.on("updateToken",(t,d)=>{
+  if (d.delta || d.actorData || Object.keys(d).some(k=>k.startsWith("delta."))) return rememberDown(t.actor).catch(warn);
 });
+Hooks.on("dnd5e.applyDamage",actor=>rememberDown(actor).catch(warn));
 function* actors() {
   yield* game.actors;
   for (const scene of game.scenes) for (const t of scene.tokens) if (!t.actorLink && t.actor) yield t.actor;
@@ -1011,7 +1034,7 @@ Hooks.on("canvasReady",()=>{
 });
 Hooks.on("updateWorldTime",()=>single("sweep",sweep));
 GMHub.register({
-  name:"spellCards",local:{saves,concentrate,endConcentration,concentrationIds,rule,onMarkedHit,areaFx,expireOnUse,cast,cubeArea,slowArea,itemCast,itemCost,payItem,turn,slot,choose,chooseResource,spellSlots,formula,duration,save,draft,post,hexOn,bonus,meta,abilities},
+  name:"spellCards",local:{saves,concentrate,endConcentration,concentrationIds,rule,onMarkedHit,areaFx,expireOnUse,cast,cubeArea,slowArea,itemCast,itemCost,payItem,turn,slot,choose,chooseResource,resourcePlan,spellSlots,formula,duration,save,draft,post,hexOn,bonus,meta,abilities},
   onReady:()=>{
     installSlowVisuals(animate);
     saves.recover();

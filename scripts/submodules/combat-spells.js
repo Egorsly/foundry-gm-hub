@@ -167,7 +167,7 @@ function attackResult(src,t,p,rolls) {
     const value=hit?rolls[shot.damage]?.total:0;
     if (!integer(value,0,1000)) fail("Нет урона атаки.");
     const bonus=hit && shot.hex!=null && cards().hexOn(src,t)?rolls[shot.hex]?.total:0;
-    hits.push({hit,crit,value,bonus,ac,attack:shot.info?{...shot.info,total:attack.total}:null,dice:GMHub.lib("cardUI")?.details(rolls[shot.damage]),
+    hits.push({hit,crit,value,bonus,ac,total:attack.total,attack:shot.info?{...shot.info,total:attack.total}:null,dice:GMHub.lib("cardUI")?.details(rolls[shot.damage]),
       hexDice:GMHub.lib("cardUI")?.details(rolls[shot.hex]),text:attack.total+" против КД "+ac+" · "+(crit?"крит":hit?"попадание":"промах")+
       (hit?" · "+value+" "+r.damage+(bonus?" + "+bonus+" некротического":""):"")});
   }
@@ -347,13 +347,18 @@ async function confirm(msg,p,checks,factor=()=>1) {
       if (checks[i]===false) continue;
       const v=p.results[i],a=t.actor;
       if (v.hits) {
+        let landed=false;
         for (const [j,h] of v.hits.entries()) {
-          visual(r.fx[0],src.object,t.object,1,null,!h.hit,j*250);
-          if (h.hit) {
+          const total=h.total??h.attack?.total, ac=kit().getAC(t);
+          const hit=h.hit && (h.crit || !Number.isFinite(total) || !Number.isFinite(ac) || total>=ac);
+          visual(r.fx[0],src.object,t.object,1,null,!hit,j*250);
+          if (hit) {
+            landed=true;
             await damage(a,adjusted(i,h.value),r.damage);
             if (h.bonus && cards().hexOn(src,t)) await cards().bonus(src,t,h.bonus,factor(i,"necrotic"));
           }
         }
+        if (!landed) continue;
       } else {
         if (!r.radius && !t.hidden) visual(r.fx[0],r.beam?src.object:t.object,r.beam?t.object:null,t.width*1.6);
         if (v.amount) await damage(a,adjusted(i,v.amount),r.damage);
