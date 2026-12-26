@@ -66,6 +66,11 @@ async function context(p,author) {
     return {src,targets,link};
   }
   if (!p.itemId || p.level<r.base) fail("Проверьте Item Macro.");
+  if (r.see) {
+    if (!r.self || targets.length!==1 || targets[0]!==src || !integer(r.see,1,100000)) fail("Проверьте параметры обнаружения.");
+    if (src.sight?.enabled===false) fail("Включите зрение токена заклинателя.");
+    detectionId(r);
+  }
   const cost=cards().itemCost(p,src);
   if (p.dc && p.dc!==kit().spellDC(src.actor)) fail("СЛ изменилась.");
   if (r.radius || r.teleport) checkPoint(src,p);
@@ -418,6 +423,29 @@ function changes(r) {
   if (r.exhaust) for (const k of ["action","bonus","movement"]) add("flags.bg3-hud.cap."+k,0,"override");
   return list;
 }
+// В v14 режимы — словарь. Подготовленные значения могут включать чувства от листа.
+function detectionId(r) {
+  const modes=globalThis.CONFIG?.Canvas?.detectionModes??{};
+  const id=r.detectionMode;
+  if (typeof id==="string" && /^[a-z][a-z0-9_-]*$/i.test(id) && Object.hasOwn(modes,id)) return id;
+  // Старый Item Macro не задавал ключ. Учитываем регистрацию режима под другим именем.
+  const Mode=foundry.canvas?.perception?.DetectionModeInvisibility;
+  const match=Object.keys(modes).find(k=>/^[a-z][a-z0-9_-]*$/i.test(k) &&
+    (k==="seeInvisibility" || (typeof Mode==="function" && modes[k] instanceof Mode && modes[k].type===Mode.DETECTION_TYPES?.SIGHT)));
+  if (!match) fail("В CONFIG.Canvas.detectionModes нет режима видения невидимого. Проверьте модули зрения.");
+  return match;
+}
+function detectionPatch(t,r,old) {
+  const id=detectionId(r), path="detectionModes."+id;
+  const raw=(t._source??t).detectionModes?.[id];
+  const previous=old?.flags?.[scope]?.dur?.restore?.find(x=>x.uuid===t.uuid)?.changes;
+  const remove="detectionModes.-="+id;
+  const changes=previous && (Object.hasOwn(previous,path) || Object.hasOwn(previous,remove))
+    ?clone(previous):raw ? {[path]:clone(raw)} : {[remove]:null};
+  const prior=t.detectionModes?.[id];
+  const range=prior?.enabled?Math.max(r.see,Number(prior.range)||0):r.see;
+  return {restore:[{uuid:t.uuid,changes}],update:{[path]:{enabled:true,range}}};
+}
 async function applyEffect(src,t,p,anchor,binding) {
   const r=p.rules.combat,a=t.actor,img=src.actor.items.get(p.itemId)?.img??"icons/svg/aura.svg";
   const opts={};
@@ -428,12 +456,11 @@ async function applyEffect(src,t,p,anchor,binding) {
     opts.onEnd={effects:[{name:String(r.after.name),img,system:{changes:changes(r.after)},
       flags:{[scope]:{durTemplate:{expire:{self:true,on:"turnEnd"},seconds:r.after.timeout}}}}]};
   }
-  if (r.see) {
-    const modes=clone(t.detectionModes??[]);
-    opts.restore=[{uuid:t.uuid,changes:{detectionModes:modes}}];
-  }
   const old=a.effects.filter(e=>flag(e)?.effect && flag(e).name===r.name && !e.disabled);
-  for (const e of old) await e.delete();
+  const refresh=r.see && old.find(e=>flag(e).target===t.uuid && flag(e).r?.see);
+  const vision=r.see?detectionPatch(t,r,refresh):null;
+  if (vision) opts.restore=vision.restore;
+  for (const e of old) if (e!==refresh) await e.delete();
   const loop="combat-"+foundry.utils.randomID();
   if (r.loop) opts.anims=[loop];
   if (r.outro) opts.outro={tokenUuid:t.uuid,files:r.fx.slice(2),random:true,attach:true,scale:1.6,
@@ -443,13 +470,15 @@ async function applyEffect(src,t,p,anchor,binding) {
   const data={name:r.name,img,origin:anchor?.uuid??src.actor.items.get(p.itemId)?.uuid,
     statuses:r.condition?[r.condition]:[],system:{changes:changes(r)},flags:{[scope]:{[key]:info}}};
   if (r.time) data.duration={seconds:r.time,startTime:game.time.worldTime};
-  const [created]=await a.createEmbeddedDocuments("ActiveEffect",[GMHub.lib("durations").link(data,opts)]);
-  if (!created) return;
-  if (r.light) await t.update({"light.bright":r.light,"light.dim":r.light*2});
-  if (r.see) {
-    const modes=clone(t.detectionModes??[]).filter(m=>m.id!=="seeInvisibility");
-    await t.update({detectionModes:[...modes,{id:"seeInvisibility",range:r.see,enabled:true}]});
+  if (refresh) {
+    await refresh.update({"flags.gm-hub.combatSpell":info,"flags.gm-hub.dur.restore":vision.restore,
+      "duration.startTime":game.time.worldTime,"duration.seconds":r.time});
+  } else {
+    const [created]=await a.createEmbeddedDocuments("ActiveEffect",[GMHub.lib("durations").link(data,opts)]);
+    if (!created) return;
   }
+  if (r.light) await t.update({"light.bright":r.light,"light.dim":r.light*2});
+  if (vision) await t.update(vision.update);
   if (r.track) await reportPosition(info,t);
   if (r.loop && !t.hidden) visual(r.fx[1],t.object,null,t.width*1.6,loop);
 }
