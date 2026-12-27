@@ -86,6 +86,7 @@ async function context(p,author) {
           v.overlapMs,v.collapseMs,v.collapseInMs,v.collapseOutMs].every(ms=>integer(ms,0,5000)) ||
         ![v.scale,v.opacity,v.rotation,v.overshoot].every(Number.isFinite) || Math.abs(v.rotation)>360 ||
         v.scale<=0 || v.scale>10 || v.opacity<=0 || v.opacity>1 || v.overshoot<0.71 || v.overshoot>5 ||
+        !Number.isFinite(v.gapCells??0) || (v.gapCells??0)<0 || (v.gapCells??0)>3 ||
         !v.walkMs || !v.collapseMs || v.hideMs>=v.openMs || v.exitMs>=v.openMs)
       fail("Проверьте параметры порталов.");
   }
@@ -438,15 +439,15 @@ async function portalTransit(src,targets,p) {
   const delta=(a,b)=>({x:a.x-b.x,y:a.y-b.y});
   const length=a=>Math.hypot(a.x,a.y);
   const direction=delta(p.point,starts[0]);
-  // Выбираем соседнюю клетку с той стороны, где оба токена перед маской.
+  // Плоскость маски касается границы токена. Дополнительный зазор задаёт макрос.
   function gate(points,sign) {
     const options=[];
     for (let x=-1;x<=1;x++) for (let y=-1;y<=1;y++) {
       if (!x && !y) continue;
-      const at=offset(points[0],{x,y},grid*Math.max(src.width,src.height,1));
       const n={x:x/Math.hypot(x,y),y:y/Math.hypot(x,y)};
-      const clear=points.every((c,i)=>(at.x-c.x)*n.x+(at.y-c.y)*n.y>=
-        grid*(Math.abs(n.x)*targets[i].width+Math.abs(n.y)*targets[i].height)/2);
+      const extent=t=>grid*(Math.abs(n.x)*t.width+Math.abs(n.y)*t.height)/2;
+      const at=offset(points[0],n,extent(src)+grid*(v.gapCells??0));
+      const clear=points.every((c,i)=>(at.x-c.x)*n.x+(at.y-c.y)*n.y+1e-6>=extent(targets[i]));
       if (clear) options.push({at,n,inside:canvas.dimensions.sceneRect.contains(at.x,at.y),
         score:sign*(direction.x*n.x+direction.y*n.y)});
     }
@@ -478,7 +479,8 @@ async function portalTransit(src,targets,p) {
       for (const [j,{at,n}] of [entry,exit].entries()) {
         const cell=delta(j?ends[i]:starts[i],at);
         const over=grid*Math.max(t.width,t.height)*v.overshoot;
-        const behind=offset({x:0,y:0},n,j?length(delta(starts[i],entry.at)):over);
+        const extentOut=grid*(Math.abs(n.x)*t.width+Math.abs(n.y)*t.height)/2;
+        const behind=offset({x:0,y:0},n,j?Math.max(extentOut,length(delta(starts[i],entry.at))):over);
         const base=j?behind:cell,move=delta(j?cell:behind,base);
         const span=2*(grid+length(cell)+length(behind));
         const edge={x:-n.y*span,y:n.x*span},other={x:-edge.x,y:-edge.y};
