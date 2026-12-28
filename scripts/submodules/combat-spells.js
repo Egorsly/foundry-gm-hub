@@ -86,6 +86,7 @@ async function context(p,author) {
           v.overlapMs,v.collapseMs,v.collapseInMs,v.collapseOutMs].every(ms=>integer(ms,0,5000)) ||
         ![v.scale,v.opacity,v.rotation,v.overshoot].every(Number.isFinite) || Math.abs(v.rotation)>360 ||
         v.scale<=0 || v.scale>10 || v.opacity<=0 || v.opacity>1 || v.overshoot<0.71 || v.overshoot>5 ||
+        ![v.offsetX??0,v.offsetY??0].every(n=>Number.isFinite(n) && Math.abs(n)<=5) ||
         !Number.isFinite(v.gapCells??0) || (v.gapCells??0)<0 || (v.gapCells??0)>3 ||
         !v.walkMs || !v.collapseMs || v.hideMs>=v.openMs || v.exitMs>=v.openMs)
       fail("Проверьте параметры порталов.");
@@ -451,7 +452,10 @@ async function portalTransit(src,targets,p) {
       if (clear) options.push({at,n,inside:canvas.dimensions.sceneRect.contains(at.x,at.y),
         score:sign*(direction.x*n.x+direction.y*n.y)});
     }
-    return options.sort((a,b)=>b.inside-a.inside || b.score-a.score)[0];
+    const g=options.sort((a,b)=>b.inside-a.inside || b.score-a.score)[0];
+    // Сдвигаем портал, маску и ориентир вместе после выбора направления.
+    const shift={x:(v.offsetX??0)*src.width,y:(v.offsetY??0)*src.height};
+    return {n:g.n,at:offset(g.at,shift,grid),face:offset(points[0],shift,grid)};
   }
   const ends=p.moves?.map((move,i)=>offset(starts[i],delta(move,targets[i]),1));
   const arrival=v.openMs+v.walkMs+(targets.length-1)*v.lagMs;
@@ -469,7 +473,7 @@ async function portalTransit(src,targets,p) {
     for (const [i,g] of (ends?[entry,exit]:[entry]).entries()) {
       const delay=i*v.exitMs;
       seq=seq.effect().file(r.fx[i]).atLocation(g.at).size(grid*v.scale).opacity(v.opacity)
-        .rotateTowards(i?ends[0]:starts[0],{rotationOffset:v.rotation})
+        .rotateTowards(g.face,{rotationOffset:v.rotation})
         .duration(ends?total-delay:v.collapseMs).delay(delay).zIndex(1);
       seq=ends?seq.fadeIn(v.fadeInMs).fadeOut(v.fadeOutMs).scaleIn(0,v.scaleMs,{ease:"easeOutBack"})
         :seq.fadeIn(v.collapseInMs).fadeOut(v.collapseOutMs).scaleOut(0,v.scaleMs,{ease:"easeInBack"});
