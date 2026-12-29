@@ -473,7 +473,7 @@ async function portalTransit(src,targets,p) {
     for (const [i,g] of (ends?[entry,exit]:[entry]).entries()) {
       const delay=i*v.exitMs;
       seq=seq.effect().file(r.fx[i]).atLocation(g.at).size(grid*v.scale).opacity(v.opacity)
-        .rotateTowards(g.face,{rotationOffset:v.rotation})
+        .rotateTowards(g.face,{rotationOffset:v.rotation}).center() // Центр кольца на маске при любом повороте.
         .duration(ends?total-delay:v.collapseMs).delay(delay).zIndex(1);
       seq=ends?seq.fadeIn(v.fadeInMs).fadeOut(v.fadeOutMs).scaleIn(0,v.scaleMs,{ease:"easeOutBack"})
         :seq.fadeIn(v.collapseInMs).fadeOut(v.collapseOutMs).scaleOut(0,v.scaleMs,{ease:"easeInBack"});
