@@ -16,7 +16,15 @@ function checkSand(SAND) {
   if (SAND.cycles===null && SAND.minCycles>SAND.maxCycles) return "minCycles / maxCycles";
 }
 
-function animate(src,from,to,SAND,seed) {
+function checkAsh(v) {
+  if (!v || typeof v.hide!=="boolean" || typeof v.npcAtZero!=="boolean") return "mode";
+  for (const [k,min,max] of [["durationMs",500,10000],["windX",-8,8],["windY",-8,8],
+    ["spread",0,2],["density",10,256],["maxGrains",100,80000],["emberChance",0,1],
+    ["impactOverlapMs",0,1500],["burnMs",100,4000],["scale",0.1,6]]) {
+    if (!Number.isFinite(v[k]) || v[k]<min || v[k]>max) return k;
+  }
+}
+function animate(src,from,to,SAND,seed,ash=null) {
   function random() {
     seed=(Math.imul(seed,1664525)+1013904223)>>>0;
     return seed/4294967296;
@@ -62,7 +70,7 @@ function animate(src,from,to,SAND,seed) {
     const rotation=(angle+(src.lockRotation?0:src.rotation??0))*Math.PI/180;
     const dim=Math.abs(Math.cos(rotation)),cross=Math.abs(Math.sin(rotation));
     const width=Math.abs(dw)*dim+Math.abs(dh)*cross,height=Math.abs(dh)*dim+Math.abs(dw)*cross;
-    const margin=Math.max(1.65,SAND.amplitude+SAND.streamWidth/2+0.5);
+    const margin=ash?1.5+ash.spread:Math.max(1.65,SAND.amplitude+SAND.streamWidth/2+0.5);
     const res=Math.min(SAND.density/grid,Math.sqrt(SAND.maxGrains/Math.max(1,width*height)),1600/(unit*(2*margin+0.1)+Math.max(width,height)+Math.hypot(to.x-from.x,to.y-from.y)));
     const cols=Math.ceil(width*res),rows=Math.ceil(height*res);
     const sample=document.createElement("canvas");
@@ -78,7 +86,7 @@ function animate(src,from,to,SAND,seed) {
     const dx=(to.x-from.x)*res,dy=(to.y-from.y)*res;
     const length=Math.hypot(dx,dy)||1,ux=dx/length,uy=dy/length;
     const size=unit*res;
-    const wave=wavePath(size,length);
+    const wave=ash?null:wavePath(size,length);
     // Независимые фазы выдувания, закручивания и осаждения. Край по ветру отрывается первым.
     for (let i=0;i<colors.length;i++) {
       if (data.data[i*4+3]<8) continue;
@@ -88,7 +96,7 @@ function animate(src,from,to,SAND,seed) {
       const lane=(random()-0.5)*0.8*size*SAND.streamWidth;
       grains.push({x,y,ink:colors[i],a,radius,lane,drift:(random()-0.5)*size,
         start:0.23*(1-depth)+random()*0.13,end:0.68+0.21*(1-depth)+random()*0.11,
-        spin:3+random()*5,spark:random()<0.105});
+        spin:3+random()*5,spark:random()<(ash?.emberChance??0.105)});
     }
     if (!grains.length) throw Error("Текстура полностью прозрачна.");
     const pad=Math.ceil(size*margin),ox=pad+Math.max(0,-Math.round(dx)),oy=pad+Math.max(0,-Math.round(dy));
@@ -107,7 +115,22 @@ function animate(src,from,to,SAND,seed) {
       for (const g of grains) {
         let x=ox+g.x,y=oy+g.y,color=g.ink;
         const t=grainTime((progress*durationScale-g.start)/(g.end-g.start));
-        if (progress>=1 || t>=1) {x+=dx;y+=dy;}
+        if (ash) {
+          if (progress>=1 || t>=1) continue;
+          if (t>0) {
+            // Отрыв фронтом по ветру. Струйки ускоряются, закручиваются и гаснут в воздухе.
+            const drift=t*(0.32+0.68*t)*(0.72+0.28*g.spin/8);
+            const swirl=ash.spread*t*(g.drift+size*0.16*Math.sin(g.a+g.spin*t));
+            x+=dx*drift-uy*swirl;
+            y+=dy*drift+ux*swirl-size*0.32*t*t;
+            const ember=g.spark && t<0.7;
+            const value=40+Math.floor(85*g.radius/size+35*(1-t));
+            const tint=ember ? (t<0.26?0x55caff:0x1556eb) : value*0x010101;
+            const fade=1-smooth(Math.max(0,(t-0.25)/0.75));
+            color=(Math.round((g.ink>>>24)*fade)<<24)|tint;
+          }
+        }
+        else if (progress>=1 || t>=1) {x+=dx;y+=dy;}
         else if (t>0) {
           const flow=smooth(t);
           const linear=Math.max(0,Math.min(1,(t-0.18)/0.64));
@@ -156,7 +179,7 @@ function animate(src,from,to,SAND,seed) {
     // renderable управляет Foundry. При телепортации его значение может быть временным.
     const image=mesh??obj;
     const originalAlpha=image.alpha??src.alpha??1;
-    const started=performance.now(),duration=SAND.durationMs*fx.durationScale,hold=35;
+    const started=performance.now(),duration=SAND.durationMs*fx.durationScale,hold=ash?1000:35;
     let raf,timeout,teardown,done=false;
     const finish=()=>{
       if (done) return;
@@ -179,7 +202,7 @@ function animate(src,from,to,SAND,seed) {
       try {
         const elapsed=performance.now()-started;
         if (elapsed>=duration+hold || canvas.stage!==stage || obj.destroyed || mesh?.destroyed) return finish();
-        if (obj.mesh!==mesh) return finish();
+        if (obj.mesh!==mesh || (ash && (!obj.isVisible || src.hidden || !src.flags?.["gm-hub"]?.scatter))) return finish();
         image.alpha=0;
         fx.draw(Math.min(1,elapsed/duration));
         raf=requestAnimationFrame(tick);
@@ -197,6 +220,19 @@ function animate(src,from,to,SAND,seed) {
 }
 
 function onMove(doc,delta,options,userId) {
+  const ash=options?.gmHubAsh;
+  if (ash && game.users.get(userId)?.isGM && canvas.ready && doc.parent===canvas.scene &&
+      doc.object?.isVisible && !doc.hidden && ash.id && doc.flags?.["gm-hub"]?.scatter===ash.id &&
+      Number.isInteger(ash.seed) && !checkAsh(ash.settings)) {
+    const v=ash.settings,grid=doc.parent.grid.size,unit=grid*Math.max(doc.width,doc.height);
+    const from={x:doc.x+doc.width*grid/2,y:doc.y+doc.height*grid/2};
+    if (!game.user.isGM && !doc.actor?.isOwner && (doc.actor?.statuses?.has("invisible") ||
+        !canvas.visibility.testVisibility(from,{object:doc.object}))) return;
+    const to={x:from.x+unit*v.windX,y:from.y+unit*v.windY};
+    try {animate(doc,from,to,{...v,flightSpeed:1,streamWidth:1},ash.seed,v);}
+    catch (error) {console.warn("gm-hub/particleFlight | ash",error);}
+    return;
+  }
   const flight=options?.gmHubFlight;
   if (!flight || !game.users.get(userId)?.isGM || !canvas.ready || doc.parent!==canvas.scene ||
       (!("x" in delta) && !("y" in delta)) || !doc.object?.isVisible || doc.hidden) return;
@@ -212,4 +248,4 @@ function onMove(doc,delta,options,userId) {
   catch (error) {console.warn("gm-hub/particleFlight |",error);}
 }
 Hooks.on("updateToken",onMove);
-GMHub.register({name:"particleFlight",local:{checkSand}});
+GMHub.register({name:"particleFlight",local:{checkSand,checkAsh}});
