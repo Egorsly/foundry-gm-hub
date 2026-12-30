@@ -662,6 +662,28 @@ async function terrain(region,r) {
     await region.createEmbeddedDocuments("RegionBehavior",[{name:r.name,type,system}]);
   } catch(e) {console.warn("gm-hub/combatSpells | terrain",e);ui.notifications.warn(r.name+" · учитывайте труднопроходимую местность вручную.");}
 }
+// Все лучи стартуют параллельно. Длина клипа может отличаться для каждого угла.
+async function zoneCornerRays(src,point,rad,files,active) {
+  const available=files.filter(file=>kit().has(file));
+  if (!available.length) return;
+  const loader=globalThis.Sequencer?.Preloader;
+  if (loader?.preloadForClients) {
+    try {await loader.preloadForClients(available);}
+    catch(e) {console.warn("gm-hub/combatSpells | zone preload",e);}
+  }
+  if (!active() || src.hidden || !src.object) return;
+  const origin=center(src);
+  const corners=[[-1,-1],[1,-1],[1,1],[-1,1]];
+  const results=await Promise.allSettled(corners.map(async ([dx,dy],i)=>{
+    const to={x:point.x+dx*rad,y:point.y+dy*rad};
+    if (origin.x===to.x && origin.y===to.y) return;
+    const seq=new globalThis.Sequence({softFail:true});
+    seq.effect().file(available[i%available.length]).atLocation(origin).stretchTo(to).waitUntilFinished();
+    await seq.play();
+  }));
+  for (const result of results) if (result.status==="rejected")
+    console.warn("gm-hub/combatSpells | zone ray",result.reason);
+}
 async function zone(src,p,anchor) {
   const r=p.rules.combat,s=src.parent,{x,y}=p.point,rad=diameter(s,r)/2;
   const info={zone:true,r,src:src.uuid,level:p.level,dc:p.dc,itemId:p.itemId,point:p.point};
@@ -673,6 +695,12 @@ async function zone(src,p,anchor) {
   if (r.terrain && region) await terrain(region,r);
   if (r.dark) await s.createEmbeddedDocuments("AmbientLight",[{x:Math.round(x),y:Math.round(y),walls:true,
     config:{negative:true,bright:r.radius,dim:0},flags}]);
+  if (r.cornerRays && r.square && globalThis.Sequence && !src.hidden && src.object) {
+    const active=()=>canvas.scene===s && !!src.actor.effects.get(anchor.id) && !anchor.disabled;
+    try {await zoneCornerRays(src,p.point,rad,r.fx.slice(1,-1),active);}
+    catch(e) {console.warn("gm-hub/combatSpells | zone intro",e);}
+    if (!active()) return;
+  }
   visual(r.fx[0],p.point,null,rad*2/s.grid.size,"combat-"+anchor.uuid);
   if (r.blind) for (const t of s.tokens) if (t.actor) await syncBlind(anchor,t,info);
 
