@@ -145,6 +145,8 @@ function frame(p) {
 }
 async function send(p,rolls=[],prompt=null) {
   const data={whisper:game.users.filter(u=>u.isGM).map(u=>u.id),content:frame(p),rolls,flags:{[scope]:{[key]:p}}};
+  const reactionTo=GMHub.lib("hitReaction").reactionTo(p);
+  if(reactionTo) data.flags[scope][key]={...p,reactionTo};
   if (game.user.isGM && prompt?.getFlag?.(scope,"attackPrompt") && prompt.author?.id===game.user.id) {
     await prompt.update({...data,["flags."+scope+".-=attackPrompt"]:null,["flags."+scope+".-=attackResults"]:null});
     return prompt;
@@ -357,7 +359,24 @@ async function confirm(msg,p,checks,factor=()=>1) {
   if (priorMoves!==JSON.stringify(p.moves)) fail("Место назначения изменилось.");
   if (!p.trigger && r.seconds && p.previous!==cards().concentrationIds(src.actor)) fail("Концентрация изменилась.");
   if (!gm() || state(msg)) return;
-  await msg.setFlag(scope,"spellState","Применение начато. При ошибке сверить вручную.");
+  const reactions=GMHub.lib("hitReaction");
+  const block=reactions.blocked(msg.id);
+  if(block) fail(block);
+  const parent=p.reactionTo;
+  if(parent) {
+    const original=game.messages.get(parent);
+    if(!original || state(original) || original.getFlag(scope,"startedApply") ||
+      !reactions.attacks(original).some(h=>h.hit && h.tokenUuid===src.uuid))
+      fail("Исходная атака завершена или цель изменилась. Отклоните реакцию.");
+  }
+  if(r.attack && (JSON.stringify(p.results)!==JSON.stringify(flag(msg)?.results) ||
+    JSON.stringify(p.targets)!==JSON.stringify(flag(msg)?.targets))) fail("Карточка атаки обновилась. Проверьте цели повторно.");
+  if(parent && game.combat?.started && (globalThis.MidiQOL?.hasUsedReaction?.(src.actor)===true ||
+    game.modules.get("bg3-hud")?.api?.economy?.canPay?.(src.actor,"reaction")===false))
+    fail("Реакция уже потрачена. Отклоните запрос.");
+  const start={["flags."+scope+".spellState"]:"Применение начато. При ошибке сверить вручную."};
+  if(r.attack) start["flags."+scope+".attackRecords"]=reactions.attacks(msg);
+  await msg.update(start);
   p.cast=msg.id;
   let anchor=null;
   if (!p.trigger) {

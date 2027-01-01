@@ -216,6 +216,9 @@ async function apply(messageId, root = null) {
     console.warn("gm-hub/cards | прервано",msg.getFlag(SCOPE,"progress"));
     return false;
   }
+  const reactions=GMHub.lib("hitReaction");
+  const block=reactions.blocked(messageId);
+  if(block){ui.notifications.warn(block);return false;}
   const blast = card.targets?.some(t => t.blast);
   if (blast && blastBusy.has(card.sourceActorUuid)) {
     ui.notifications.warn("Дождитесь применения предыдущего залпа.");
@@ -273,7 +276,16 @@ async function apply(messageId, root = null) {
         throw new Error("Проверьте заклинателя Разряда и права автора.");
       spells.itemCost(use,srcTokenDoc);
     }
-    await msg.update({"flags.gm-hub.startedApply":{gm:game.user.id,at:Date.now()}});
+    const pending=reactions.blocked(messageId);
+    if(pending){ui.notifications.warn(pending);return false;}
+    if(msg.getFlag(SCOPE,"startedApply") || msg.getFlag(SCOPE,KEY)?.applied) return false;
+    if(JSON.stringify(card)!==JSON.stringify(msg.getFlag(SCOPE,KEY))) {
+      ui.notifications.warn("Карточка обновилась. Проверьте цели повторно.");return false;
+    }
+    let attacks;
+    try { attacks=reactions.prepare(msg,card,checked,report); }
+    catch(e){ui.notifications.warn(e.message);return false;}
+    await msg.update({"flags.gm-hub.startedApply":{gm:game.user.id,at:Date.now(),attacks}});
     if (use) {
       await spells.payItem(use,srcTokenDoc);
       await spells.expireOnUse(srcTokenDoc.actor,"1Attack","1Spell");
@@ -283,7 +295,7 @@ async function apply(messageId, root = null) {
     for (const [i,t] of (card.targets ?? []).entries()) {
       if (!checked.has(t.key)) continue;
       const a = await resolveActor(t.tokenUuid ?? t.actorUuid);
-      if (!a) { report.push(`${t.name}: актор не найден`); continue; }
+      if (!a || (attacks.length && a.uuid!==t.actorUuid)) { report.push(`${t.name}: актор не найден`); continue; }
 
       const parts = (t.damage ?? []).filter(d => Number(d.value) > 0 || (t.blast && d.hex));
       if (parts.length) {
@@ -341,7 +353,7 @@ async function apply(messageId, root = null) {
       }
 
       const a = await resolveActor(t.tokenUuid ?? t.actorUuid);
-      if (!a) { report.push(`${ch.label}: ${t.name} не найден`); continue; }
+      if (!a || (attacks.length && a.uuid!==t.actorUuid)) { report.push(`${ch.label}: ${t.name} не найден`); continue; }
 
       try {
         if (ch.replace?.path) {
