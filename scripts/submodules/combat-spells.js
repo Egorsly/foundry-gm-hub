@@ -409,17 +409,18 @@ async function confirm(msg,p,checks,factor=()=>1) {
         if (!landed) continue;
       } else {
         const ash=p.trigger?flag(link)?.r?.ash:r.ash;
-        if (r.ash && !p.trigger) await hitVisual(t,r);
-        else if (!r.radius && !r.portal && !t.hidden) visual(r.fx[0],r.beam?src.object:t.object,r.beam?t.object:null,t.width*1.6);
+        if (!(r.ash && !p.trigger) && !r.radius && !r.portal && !t.hidden) visual(r.fx[0],r.beam?src.object:t.object,r.beam?t.object:null,t.width*1.6);
         const amount=v.amount?adjusted(i,v.amount):0;
         const alive=ash && amount>0 && !defeated(a,ash);
         if (amount>0) await damage(a,amount,r.damage);
         if (alive && defeated(a,ash)) {
           const concentration=anchor??(flag(link)?.link?await resolve(flag(link).link):null);
           if (concentration) await cards().endConcentration(concentration);
-          await scatter(t,ash,!p.trigger && !v.pass?r.fx[1]:null);
+          if (!p.trigger) await hitVisual(t,r,null,!v.pass);
+          await scatter(t,ash);
           continue;
         }
+        if (r.ash && !p.trigger && (v.pass || !r.effect || !r.loop)) await hitVisual(t,r);
       }
       if (p.trigger && (r.endAlways || (v.pass && r.endSave))) {
         if (cards().meta(link)?.anchor) await cards().endConcentration(link);
@@ -570,14 +571,23 @@ async function timedTeleport(src,p) {
   }
 }
 // Последовательность задаёт макрос. Урон и решение о гибели проверяет ГМ.
-async function hitVisual(t,r) {
+async function hitVisual(t,r,loop=null,lethalBurn=false) {
   if (t.hidden || !t.object || !globalThis.Sequence) return;
   const file=kit().pickFile([r.fx[0],r.fx[2]]);
-  if (!file) return;
+  const fire=(loop || lethalBurn) && r.fx[1] && kit().has(r.fx[1]);
+  if (!file && !fire) return;
   try {
     const seq=new globalThis.Sequence({softFail:true});
-    seq.effect().file(file).atLocation(t.object).scaleToObject(r.ash.scale)
-      .waitUntilFinished(-r.ash.impactOverlapMs);
+    if (file) {
+      const hit=seq.effect().file(file).atLocation(t.object).scaleToObject(r.ash.scale);
+      if (fire) hit.waitUntilFinished(-r.ash.impactOverlapMs);
+      else if (!loop) hit.waitUntilFinished();
+    }
+    if (fire) {
+      const burn=seq.effect().file(r.fx[1]).attachTo(t.object).scaleToObject(r.ash.scale);
+      if (loop) burn.persist().name(loop);
+      else burn.duration(r.ash.burnMs).waitUntilFinished();
+    }
     await seq.play({preload:true});
   } catch(e) {console.warn("gm-hub/combatSpells | impact",e);}
 }
@@ -588,24 +598,25 @@ function defeated(a,v) {
   return (v.npcAtZero && a.type==="npc" && !a.hasPlayerOwner) ||
     a.system.attributes.death?.failure>=3;
 }
-async function scatter(t,v,file) {
-  if (t.hidden || !defeated(t.actor,v)) return;
-  if (file && t.object && globalThis.Sequence && kit().has(file)) {
-    try {
-      const seq=new globalThis.Sequence({softFail:true});
-      seq.effect().file(file).attachTo(t.object).scaleToObject(v.scale).duration(v.burnMs).waitUntilFinished();
-      await seq.play({preload:true});
-    } catch(e) {console.warn("gm-hub/combatSpells | burn",e);}
-  }
+async function scatter(t,v) {
   if (t.hidden || !defeated(t.actor,v)) return;
   const id=foundry.utils.randomID(),seed=Math.floor(Math.random()*4294967296);
   // Одно событие на всех клиентах, без сдвига, удаления или изменения alpha документа.
   await t.update({"flags.gm-hub.scatter":id},{gmHubAsh:{settings:v,seed,id}});
-  try {await kit().wait(v.durationMs);}
+  // Клиенты уже получили снимок. Скрытие не должно прерывать частицы.
+  let concealed=false;
+  const start=performance.now();
+  try {
+    if (!t.hidden && t.flags?.[scope]?.scatter===id && defeated(t.actor,v)) {
+      await t.update({hidden:true});
+      concealed=true;
+    }
+    await kit().wait(Math.max(0,v.durationMs-(performance.now()-start)));
+  }
   finally {
     if (t.flags?.[scope]?.scatter===id) {
       const patch={"flags.gm-hub.-=scatter":null};
-      if (v.hide && defeated(t.actor,v)) patch.hidden=true;
+      if (concealed && t.hidden && (!v.hide || !defeated(t.actor,v))) patch.hidden=false;
       await t.update(patch);
     }
   }
@@ -699,7 +710,8 @@ async function applyEffect(src,t,p,anchor,binding) {
   if (r.light) await t.update({"light.bright":r.light,"light.dim":r.light*2});
   if (vision) await t.update(vision.update);
   if (r.track) await reportPosition(info,t);
-  if (r.loop && !t.hidden) visual(r.fx[1],t.object,null,t.width*(r.ash?.scale??1.6),loop);
+  if (r.loop && r.ash && !p.trigger) await hitVisual(t,r,loop);
+  else if (r.loop && !t.hidden) visual(r.fx[1],t.object,null,t.width*(r.ash?.scale??1.6),loop);
 }
 async function terrain(region,r) {
   // У разных сборок v14 набор действий и ключи сложности задаёт система.

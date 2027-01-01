@@ -179,7 +179,7 @@ function animate(src,from,to,SAND,seed,ash=null) {
     // renderable управляет Foundry. При телепортации его значение может быть временным.
     const image=mesh??obj;
     const originalAlpha=image.alpha??src.alpha??1;
-    const started=performance.now(),duration=SAND.durationMs*fx.durationScale,hold=ash?1000:35;
+    const started=performance.now(),duration=SAND.durationMs*fx.durationScale,hold=ash?0:35;
     let raf,timeout,teardown,done=false;
     const finish=()=>{
       if (done) return;
@@ -190,7 +190,7 @@ function animate(src,from,to,SAND,seed,ash=null) {
       if (teardown!=null) Hooks.off("canvasTearDown",teardown);
       window.removeEventListener("keydown",key);
       try {
-        if (!image.destroyed && image.alpha===0) image.alpha=originalAlpha;
+        if (!image.destroyed && image.alpha===0 && !(ash && src.hidden)) image.alpha=originalAlpha;
         const current=src.object;
         if (canvas.ready && canvas.stage===stage && current && !current.destroyed) {
           current.renderFlags?.set({refreshMesh:true,refreshState:true,refreshVisibility:true});
@@ -202,7 +202,7 @@ function animate(src,from,to,SAND,seed,ash=null) {
       try {
         const elapsed=performance.now()-started;
         if (elapsed>=duration+hold || canvas.stage!==stage || obj.destroyed || mesh?.destroyed) return finish();
-        if (obj.mesh!==mesh || (ash && (!obj.isVisible || src.hidden || !src.flags?.["gm-hub"]?.scatter))) return finish();
+        if (obj.mesh!==mesh || (ash && ((!src.hidden && !obj.isVisible) || src.flags?.["gm-hub"]?.scatter!==ash.id))) return finish();
         image.alpha=0;
         fx.draw(Math.min(1,elapsed/duration));
         raf=requestAnimationFrame(tick);
@@ -229,7 +229,7 @@ function onMove(doc,delta,options,userId) {
     if (!game.user.isGM && !doc.actor?.isOwner && (doc.actor?.statuses?.has("invisible") ||
         !canvas.visibility.testVisibility(from,{object:doc.object}))) return;
     const to={x:from.x+unit*v.windX,y:from.y+unit*v.windY};
-    try {animate(doc,from,to,{...v,flightSpeed:1,streamWidth:1},ash.seed,v);}
+    try {animate(doc,from,to,{...v,flightSpeed:1,streamWidth:1},ash.seed,{...v,id:ash.id});}
     catch (error) {console.warn("gm-hub/particleFlight | ash",error);}
     return;
   }
