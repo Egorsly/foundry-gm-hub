@@ -5,6 +5,28 @@ const state=e=>e.flags?.[scope]?.[key];
 const spent=i=>Number(i.getFlag(scope,key)??0);
 const worn=i=>i?.system.equipped&&i.system.attuned;
 const active=a=>a.effects.find(e=>state(e));
+// dnd5e 6.1 prepares walk as a number, but its FormulaField multiply
+// returns a string. Only intercept the boots' own final-phase change.
+function applyBoots(wrapped,model,change,...args){
+  if(change.key!=="system.attributes.movement.speeds.walk"||change.phase!=="final"||
+     change.type!=="multiply"||!state(change.effect??{}))return wrapped(model,change,...args);
+  const mv=model.system?.attributes?.movement;
+  const walk=Number(mv?.speeds?.walk);
+  if(!Number.isFinite(walk))return wrapped(model,change,...args);
+  const doubled=Math.max(0,walk*2);
+  mv.speeds.walk=doubled;
+  mv.speed=doubled;
+  mv.max=Math.max(Number(mv.max)||0,doubled);
+  return {[change.key]:doubled};
+}
+Hooks.once("init",()=>{
+  if(globalThis.libWrapper){
+    libWrapper.register(scope,"CONFIG.ActiveEffect.documentClass.applyChange",applyBoots,"MIXED");
+  }else{
+    const cls=CONFIG.ActiveEffect.documentClass, original=cls.applyChange;
+    cls.applyChange=function(...args){return applyBoots(original.bind(this),...args);};
+  }
+});
 const now=()=>game.time.worldTime;
 const combat=a=>game.combat?.started&&game.combat.combatants.some(x=>x.actor?.uuid===a.uuid)?game.combat:null;
 function elapsed(s){
