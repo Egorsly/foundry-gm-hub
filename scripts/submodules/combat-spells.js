@@ -665,8 +665,8 @@ function changes(r) {
   if (r.ac) add("system.attributes.ac.bonus",Number(r.ac));
   if (r.armor) add("system.attributes.ac.calc","mage","override");
   if (r.noReaction) add("flags.bg3-hud.bonus.reaction",-1);
-  if (r.speed!=null) for (const k of ["walk","climb","fly","swim","burrow"])
-    add("system.attributes.movement."+k,Number(r.speed),"multiply");
+  // dnd5e 6.1: множитель применяется после прибавок к скорости.
+  if (r.speed!=null) add("system.attributes.movement.multiplier",Number(r.speed),"multiply");
   if (r.actionBonus) add("flags.bg3-hud.bonus.action",Number(r.actionBonus));
   if (r.dexAdv) add("flags.midi-qol.advantage.ability.save.dex",1,"override");
   if (r.exhaust) for (const k of ["action","bonus","movement"]) add("flags.bg3-hud.cap."+k,0,"override");
